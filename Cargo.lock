@@ -165,13 +165,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "gentzen-explore"
-version = "0.1.0"
-dependencies = [
- "gentzen-core",
-]
-
-[[package]]
 name = "gentzen-macros"
 version = "0.1.0"
 
