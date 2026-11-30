@@ -9,6 +9,7 @@ license.workspace = true
 [dependencies]
 gentzen-core.workspace = true
 gentzen-decide.workspace = true
+gentzen-plausible.workspace = true
 
 [lints]
 workspace = true

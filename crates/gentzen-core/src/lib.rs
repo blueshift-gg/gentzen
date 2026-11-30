@@ -1,7 +1,11 @@
 //! Specs, theorems, tactics and verdicts shared by every gentzen tactic.
 
+mod forall;
+
 use std::fmt::{self, Debug};
 use std::hash::Hash;
+
+pub use forall::{Arbitrary, Claim, FnTactic, Forall, Outcome, Rejected, assume, forall};
 
 /// Bounds a model state needs so tactics can clone, hash and print it.
 /// Soundness: `Eq` must compare every field that affects behavior, and actions must be pure.
@@ -35,6 +39,8 @@ pub enum Verdict<S> {
     Proved { states: usize },
     /// Every state within `depth` actions holds; the user accepted this bound explicitly.
     Bounded { states: usize, depth: usize },
+    /// Random inputs found no counterexample; evidence, not proof.
+    Sampled { runs: usize },
     /// The search ran out of budget before covering every state.
     Inconclusive { states: usize },
     /// Shortest known path from `init` to a state that breaks the theorem.
@@ -170,6 +176,7 @@ impl<S: State> Spec<S> {
                 Verdict::Bounded { states, depth } => {
                     println!("  ~ bounded       {name}  ({states} states, depth ≤ {depth})")
                 }
+                Verdict::Sampled { runs } => println!("  ~ sampled       {name}  ({runs} runs)"),
                 Verdict::Sorry { reason } => println!("  ? sorry         {name} — {reason}"),
                 Verdict::Inconclusive { states } => failures.push(format!(
                     "theorem `{name}` inconclusive after {states} states: raise the budget or accept a bound with `.depth(n)`"
