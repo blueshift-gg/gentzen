@@ -13,7 +13,7 @@ const USAGE: &str = "usage: cargo gentzen [test | prove | doctor] [--timeout SEC
 
   (none)   cargo test tactics, then Kani proofs, merged into one report
   test     only cargo test tactics (decide, plausible)
-  prove    only Kani proofs (bv_decide)
+  prove    only Kani proofs (bv_decide); a quick test build reads their descriptions
   doctor   check that Kani can run here
 
   --timeout SECS   per-proof Kani limit, default 300; 0 = none. Timed-out proofs are inconclusive";
@@ -110,21 +110,39 @@ fn main() -> ExitCode {
     let filter = rest.first().map(String::as_str);
 
     let (mut report, mut docs) = (BTreeMap::new(), BTreeMap::new());
-    let Some(packages) = theorem_packages() else { return ExitCode::FAILURE };
+    let Some(mut packages) = theorem_packages() else { return ExitCode::FAILURE };
+    // A report name `package/module::fn` selects that package, then filters within it.
+    let filter = match filter.and_then(|filter| filter.split_once('/')) {
+        Some((package, rest)) => {
+            packages.retain(|known| known == package);
+            Some(rest).filter(|rest| !rest.is_empty())
+        }
+        None => filter,
+    };
     let mut ok = true;
-    if mode != "prove" && !packages.is_empty() {
-        ok &= run_tests(&packages, filter, &mut report, &mut docs);
+    if !packages.is_empty() {
+        // `prove` still runs the theorems' tests, but only to collect their descriptions.
+        // Descriptions are best effort: a failed describe run must not fail `prove`.
+        let tested = run_tests(&packages, filter, &mut report, &mut docs, mode == "prove");
+        ok &= tested || mode == "prove";
     }
     if mode != "test" && !packages.is_empty() {
         ok &= run_kani(&packages, filter, timeout_secs, &mut report, mode == "prove");
+    }
+    // Names are `package/module::fn`; with one package the prefix only adds noise.
+    if let [package] = packages.as_slice() {
+        let prefix = format!("{package}/");
+        let strip = |name: String| name.strip_prefix(&prefix).map(str::to_owned).unwrap_or(name);
+        report = report.into_iter().map(|(name, entry)| (strip(name), entry)).collect();
+        docs = docs.into_iter().map(|(name, doc)| (strip(name), doc)).collect();
     }
     print_report(&report, &docs);
     let failed = report.values().any(|entry| failing(&entry.status));
     if ok && !failed { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
-/// `-p` args for every workspace package that depends on gentzen: only those can hold theorems,
-/// and it keeps Kani away from packages it cannot compile (an SVM, say).
+/// Every workspace package that depends on gentzen: only those can hold theorems, and it
+/// keeps Kani away from packages it cannot compile (an SVM, say).
 fn theorem_packages() -> Option<Vec<String>> {
     let mut tree = Command::new("cargo");
     tree.args(["tree", "--workspace", "-i", "gentzen", "-e", "normal,dev", "--depth", "workspace"]);
@@ -142,7 +160,7 @@ fn theorem_packages() -> Option<Vec<String>> {
     }
     let stdout = String::from_utf8_lossy(&out.stdout);
     let names: BTreeSet<&str> = stdout.lines().filter_map(|line| line.split_whitespace().next()).collect();
-    Some(names.into_iter().filter(|name| *name != "gentzen").flat_map(|name| ["-p".to_owned(), name.to_owned()]).collect())
+    Some(names.into_iter().filter(|name| *name != "gentzen").map(str::to_owned).collect())
 }
 
 /// Runs every `#[gentzen::theorem]` (and no other test) with `GENTZEN_REPORT` set, then loads
@@ -152,10 +170,15 @@ fn run_tests(
     filter: Option<&str>,
     report: &mut BTreeMap<String, Entry>,
     docs: &mut BTreeMap<String, String>,
+    describe: bool,
 ) -> bool {
+    let packages: Vec<&str> = packages.iter().flat_map(|package| ["-p", package]).collect();
     let mut list = Command::new("cargo");
-    list.args(["test", "-q"]).args(packages).args(["--", "--list", "--format", "terse"]);
+    list.args(["test", "-q"]).args(&packages).args(["--", "--list", "--format", "terse"]);
     let Some(listed) = progress::run("building theorems", &mut list, |_, _| {}) else { return false };
+    if !listed.status.success() && describe {
+        return false;
+    }
     if !listed.status.success() {
         println!("  {} build failed {}", red("✗"), dim(&elapsed(listed.took)));
         listed.dump();
@@ -178,15 +201,24 @@ fn run_tests(
     }
     // shortcut: every name goes on one command line; batch if Windows' 32k limit is ever hit.
     let mut cmd = Command::new("cargo");
-    cmd.args(["test", "-q", "--no-fail-fast"]).args(packages).args(["--", "--exact"]);
+    cmd.args(["test", "-q", "--no-fail-fast"]).args(&packages).args(["--", "--exact"]);
     cmd.args(&theorems).env("GENTZEN_REPORT", &dir);
-    let Some(output) = progress::run("checking theorems", &mut cmd, |_, _| {}) else { return false };
-    let ran = format!("{} theorems", theorems.len());
-    if output.status.success() {
-        println!("  {} {ran} {}", green("✓"), dim(&elapsed(output.took)));
+    if describe {
+        cmd.env("GENTZEN_DESCRIBE", "1");
     } else {
-        println!("  {} {ran}, some failed {}", red("✗"), dim(&elapsed(output.took)));
-        output.dump();
+        cmd.env_remove("GENTZEN_DESCRIBE");
+    }
+    let label = if describe { "reading descriptions" } else { "checking theorems" };
+    let Some(output) = progress::run(label, &mut cmd, |_, _| {}) else { return false };
+    let ran = format!("{} theorems", theorems.len());
+    // A describe run checks nothing, so it reports nothing.
+    if !describe {
+        if output.status.success() {
+            println!("  {} {ran} {}", green("✓"), dim(&elapsed(output.took)));
+        } else {
+            println!("  {} {ran}, some failed {}", red("✗"), dim(&elapsed(output.took)));
+            output.dump();
+        }
     }
     let recorded = match std::fs::read_to_string(dir.join("verdicts.tsv")) {
         Ok(text) => text,
@@ -210,15 +242,34 @@ fn run_tests(
     output.status.success()
 }
 
-/// Runs `cargo kani --tests`; a proof upgrades only an unambiguous `sampled` verdict.
+/// Runs `cargo kani --tests` once per package, so every result is named `package/module::fn`
+/// like the `cargo test` verdicts; a proof upgrades only an unambiguous `sampled` verdict.
 fn run_kani(packages: &[String], filter: Option<&str>, timeout_secs: u64, report: &mut BTreeMap<String, Entry>, required: bool) -> bool {
     let installed = Command::new("cargo").args(["kani", "--version"]).output().is_ok_and(|out| out.status.success());
     if !installed {
         println!("  {} skipped Kani: not installed ({KANI_INSTALL})", yellow("~"));
         return !required;
     }
+    let (mut ok, mut matched) = (true, false);
+    for package in packages {
+        // Live lines name the package only when there is more than one.
+        let shown_package = if packages.len() > 1 { format!("{package}/") } else { String::new() };
+        match run_kani_package(package, &shown_package, filter, timeout_secs, report) {
+            Some(found) => matched |= found,
+            None => ok = false,
+        }
+    }
+    if filter.is_some() && !matched && ok {
+        println!("  {} no Kani proof matches `{}`", yellow("~"), filter.unwrap_or_default());
+        return !required;
+    }
+    ok
+}
+
+/// One package's Kani run: `Some(matched any harness)`, or `None` if Kani itself failed.
+fn run_kani_package(package: &str, shown_package: &str, filter: Option<&str>, timeout_secs: u64, report: &mut BTreeMap<String, Entry>) -> Option<bool> {
     let mut cmd = Command::new("cargo");
-    cmd.args(["kani", "--tests"]).args(packages);
+    cmd.args(["kani", "--tests", "-p", package]);
     if timeout_secs > 0 {
         // Kani 0.68 keeps `--harness-timeout` behind its unstable-options gate.
         cmd.args(["-Z", "unstable-options", "--harness-timeout", &format!("{timeout_secs}s")]);
@@ -240,31 +291,31 @@ fn run_kani(packages: &[String], filter: Option<&str>, timeout_secs: u64, report
         if line.trim().starts_with("VERIFICATION:- ") {
             for (name, status, _) in parse_kani(&block) {
                 let mark = if status == "proved" { "✓" } else { "✗" };
-                ticker.line(&format!("  {} {name} {}", by_status(status, mark), dim(&elapsed(started.elapsed()))));
+                let took = dim(&elapsed(started.elapsed()));
+                ticker.line(&format!("  {} {shown_package}{name} {took}", by_status(status, mark)));
             }
             ticker.set("finishing Kani");
         }
     });
-    let Some(output) = output else { return false };
+    let output = output?;
     let (stdout, stderr) = (&output.stdout, &output.stderr);
     if stderr.contains("Failed to match the following harness") {
-        println!("  {} no Kani proof matches `{}`", yellow("~"), filter.unwrap_or_default());
-        return !required;
+        return Some(false);
     }
     let results = parse_kani(stdout);
     for (name, status, detail) in &results {
-        merge_kani(report, name, status, detail);
+        merge_kani(report, &format!("{package}/{name}"), status, detail);
     }
     // A non-zero exit is explained only by a harness that failed; anything else is a tool error.
     if !output.status.success() && !results.iter().any(|(_, status, _)| failing(status)) {
-        println!("  {} cargo kani failed {}", red("✗"), dim(&elapsed(output.took)));
+        println!("  {} cargo kani failed for {package} {}", red("✗"), dim(&elapsed(output.took)));
         output.dump();
         if stdout.contains("duplicate lang item") || stderr.contains("duplicate lang item") || stderr.contains("build-std") {
             eprintln!("hint: a parent .cargo/config.toml likely sets `[unstable] build-std`; run `cargo gentzen doctor`");
         }
-        return false;
+        return None;
     }
-    true
+    Some(true)
 }
 
 /// Kani's proof replaces `cargo test`'s sample of the same theorem, and nothing else.

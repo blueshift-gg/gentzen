@@ -25,24 +25,30 @@ thread_local! {
 /// Runs a `#[gentzen::theorem]` body: checking nothing, or panicking without a recorded
 /// failure, records an `error` so the report never shows a broken theorem as passing.
 #[doc(hidden)]
-pub fn run_theorem<R: Conclusion>(path: &str, doc: &str, body: impl FnOnce() -> R) -> R {
+pub fn run_theorem<R: Conclusion>(package: &str, path: &str, doc: &str, body: impl FnOnce() -> R) -> R {
     // Kani proofs record nothing; the guard is for `cargo test` runs.
     #[cfg(kani)]
     {
-        let _ = (path, doc);
+        let _ = (package, path, doc);
         return body();
     }
     #[cfg(not(kani))]
     {
-        // `path` is `module_path!()::fn`; without the crate it matches libtest and Kani names.
-        let name = path.split_once("::").map_or(path, |(_, rest)| rest).to_owned();
-        THEOREM.with(|theorem| theorem.replace(Some(name.clone())));
+        // `path` is `module_path!()::fn`; the crate segment is replaced by the package, which
+        // keeps names unique across packages and matches `cargo gentzen`'s Kani names.
+        let name = format!("{package}/{}", path.split_once("::").map_or(path, |(_, rest)| rest));
         // The first paragraph of the doc comment, as one line.
         let lines = doc.lines().map(str::trim).skip_while(|line| line.is_empty());
         let summary: Vec<&str> = lines.take_while(|line| !line.is_empty()).collect();
         if !summary.is_empty() {
             write("doc", &name, &summary.join(" "));
         }
+        // `cargo gentzen prove` only wants descriptions; Kani does the checking.
+        // Both variables, so a stray `GENTZEN_DESCRIBE` cannot make `cargo test` skip theorems.
+        if std::env::var_os("GENTZEN_DESCRIBE").is_some_and(|v| v == "1") && std::env::var_os("GENTZEN_REPORT").is_some() {
+            return R::skipped();
+        }
+        THEOREM.with(|theorem| theorem.replace(Some(name.clone())));
         let (recorded, failed) = RECORDED.with(Cell::get);
         let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) {
             Ok(result) => result,
@@ -70,15 +76,21 @@ pub fn run_theorem<R: Conclusion>(path: &str, doc: &str, body: impl FnOnce() -> 
 #[doc(hidden)]
 pub trait Conclusion {
     fn error(&self) -> Option<String>;
+    /// The value of a theorem that was not run.
+    fn skipped() -> Self;
 }
 impl Conclusion for () {
     fn error(&self) -> Option<String> {
         None
     }
+    fn skipped() -> Self {}
 }
 impl<E: Debug> Conclusion for Result<(), E> {
     fn error(&self) -> Option<String> {
         self.as_ref().err().map(|err| format!("{err:?}"))
+    }
+    fn skipped() -> Self {
+        Ok(())
     }
 }
 

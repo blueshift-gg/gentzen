@@ -37,14 +37,18 @@ fn label(key: &Pubkey) -> String {
     }
 }
 
-/// `alice: 9 · vault: 2 (8 bytes, owner program)`; size and owner only when not a plain wallet.
+/// `alice: 9 · vault: 2 (8 bytes 2a00…, owner program)`; data and owner only when not a plain wallet.
 impl Debug for Accounts {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for (at, (key, account)) in self.0.iter().enumerate() {
             let separator = if at == 0 { "" } else { " · " };
             write!(f, "{separator}{}: {}", label(key), account.lamports)?;
             if !account.data.is_empty() || account.owner != Pubkey::default() {
-                write!(f, " ({} bytes, owner {})", account.data.len(), label(&account.owner))?;
+                // The first 16 bytes, so a trace shows what an instruction wrote.
+                let shown: String = account.data.iter().take(16).map(|b| format!("{b:02x}")).collect();
+                let more = if account.data.len() > 16 { "…" } else { "" };
+                let data = if shown.is_empty() { String::new() } else { format!(" {shown}{more}") };
+                write!(f, " ({} bytes{data}, owner {})", account.data.len(), label(&account.owner))?;
             }
         }
         Ok(())

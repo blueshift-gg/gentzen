@@ -1,9 +1,7 @@
 //! Attribute macros for gentzen.
 
-use proc_macro::{Delimiter, TokenStream, TokenTree};
+use proc_macro::{Delimiter, Spacing, TokenStream, TokenTree};
 use proc_macro_crate::{FoundCrate, crate_name};
-
-const USAGE: &str = "expected `#[gentzen::theorem(description = \"..\")]` on `fn name()`, or `#[gentzen::theorem(by = tactic, option = value, .., description = \"..\")]` on `fn name(x: T, ..) -> bool`";
 
 /// Marks a theorem. `cargo gentzen` runs every theorem and nothing else.
 ///
@@ -23,13 +21,13 @@ const USAGE: &str = "expected `#[gentzen::theorem(description = \"..\")]` on `fn
 /// - The fn stays as written; a generated test calls it.
 #[proc_macro_attribute]
 pub fn theorem(attr: TokenStream, item: TokenStream) -> TokenStream {
-    let Some(Settings {
+    let Settings {
         tactic,
         options,
         description,
-    }) = settings(attr)
-    else {
-        return error(USAGE);
+    } = match settings(attr) {
+        Ok(settings) => settings,
+        Err(message) => return error(message),
     };
     let tokens: Vec<TokenTree> = item.into_iter().collect();
     let found = tokens.windows(3).find_map(|window| match window {
@@ -43,7 +41,7 @@ pub fn theorem(attr: TokenStream, item: TokenStream) -> TokenStream {
         _ => None,
     });
     let Some((name, has_args)) = found else {
-        return error(USAGE);
+        return error("`#[gentzen::theorem]` goes on a non-generic `fn`");
     };
     let attrs = outer_attributes(&tokens);
     if attrs.iter().any(|attr| attr.name == "should_panic") {
@@ -55,9 +53,7 @@ pub fn theorem(attr: TokenStream, item: TokenStream) -> TokenStream {
         Err(_) => "::gentzen".to_owned(),
     };
     let (kani, returns, run) = match (has_args, tactic) {
-        (false, None) => {
-            ("", "-> impl ::std::process::Termination", name.clone())
-        }
+        (false, None) => ("", "-> impl ::std::process::Termination", name.clone()),
         (true, Some(tactic)) => {
             // gentzen's own tactics need no import; options are builder calls.
             let path = if matches!(tactic.as_str(), "bv_decide" | "plausible") {
@@ -109,7 +105,7 @@ pub fn theorem(attr: TokenStream, item: TokenStream) -> TokenStream {
     let test = format!(
         "#[test] {gate} {kani} {for_test} #[allow(non_snake_case)]
         fn __gentzen_theorem_{marked}() {returns} {{
-            {gentzen}::run_theorem(concat!(module_path!(), \"::{marked}\"), {doc}, {run})
+            {gentzen}::run_theorem(env!(\"CARGO_PKG_NAME\"), concat!(module_path!(), \"::{marked}\"), {doc}, {run})
         }}"
     );
     let mut out: TokenStream = format!("{gate} #[cfg_attr(not(test), allow(dead_code))]")
@@ -133,37 +129,64 @@ struct Settings {
 }
 
 /// `key = value, ..`: `by` names the tactic, `description` is a string, any other key is an option.
-fn settings(attr: TokenStream) -> Option<Settings> {
-    let tokens: Vec<TokenTree> = attr.into_iter().collect();
+fn settings(attr: TokenStream) -> Result<Settings, &'static str> {
+    let mut tokens: Vec<TokenTree> = attr.into_iter().collect();
+    if matches!(tokens.last(), Some(TokenTree::Punct(comma)) if comma.as_char() == ',') {
+        tokens.pop();
+    }
     let mut settings = Settings {
         tactic: None,
         options: String::new(),
         description: None,
     };
-    // Groups are single tokens, so a top-level `,` always separates settings.
-    for item in tokens
-        .split(|t| matches!(t, TokenTree::Punct(p) if p.as_char() == ','))
-        .filter(|item| !item.is_empty())
-    {
+    // A setting starts at `, key =`; other commas belong to a value (`|a, b| ..`, `f::<A, B>()`).
+    let starts = |at: usize| match &tokens[at..] {
+        [
+            TokenTree::Punct(comma),
+            TokenTree::Ident(_),
+            TokenTree::Punct(eq),
+            ..,
+        ] => comma.as_char() == ',' && eq.as_char() == '=' && eq.spacing() == Spacing::Alone,
+        _ => false,
+    };
+    let mut bounds: Vec<usize> = (0..tokens.len()).filter(|at| starts(*at)).collect();
+    if !tokens.is_empty() {
+        bounds.push(tokens.len());
+    }
+    let mut from = 0;
+    for to in bounds {
+        let item = &tokens[from..to];
+        from = to + 1;
         let [TokenTree::Ident(key), TokenTree::Punct(eq), value @ ..] = item else {
-            return None;
+            return Err("expected `key = value`, e.g. `by = plausible, runs = 5_000`");
         };
         match (key.to_string().as_str(), value) {
-            (_, _) if eq.as_char() != '=' => return None,
+            (_, _) if eq.as_char() != '=' || eq.spacing() != Spacing::Alone => {
+                return Err("expected `key = value`, e.g. `by = plausible, runs = 5_000`");
+            }
+            (_, []) => return Err("a setting needs a value after `=`"),
             ("by", [TokenTree::Ident(tactic)]) if settings.tactic.is_none() => {
                 settings.tactic = Some(tactic.to_string())
             }
-            ("description", [TokenTree::Literal(text)]) if settings.description.is_none() => {
-                settings.description = Some(text.to_string())
+            ("by", [TokenTree::Ident(_)]) => return Err("`by` is given twice"),
+            ("by", _) => {
+                return Err("`by` takes a tactic name; its options follow as `key = value`");
             }
-            ("by" | "description", _) | (_, []) => return None,
+            ("description", [TokenTree::Literal(text)]) if settings.description.is_none() => {
+                settings.description = Some(text.to_string());
+            }
+            ("description", [TokenTree::Literal(_)]) => return Err("`description` is given twice"),
+            ("description", _) => return Err("`description` takes a string literal"),
             (key, value) => {
                 let value: TokenStream = value.iter().cloned().collect();
                 settings.options.push_str(&format!(".{key}({value})"));
             }
         }
     }
-    (settings.tactic.is_some() || settings.options.is_empty()).then_some(settings)
+    if settings.tactic.is_none() && !settings.options.is_empty() {
+        return Err("tactic options need a tactic: `by = plausible, runs = 5_000`");
+    }
+    Ok(settings)
 }
 
 struct Attribute {
