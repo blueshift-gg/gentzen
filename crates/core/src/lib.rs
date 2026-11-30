@@ -7,6 +7,7 @@ use std::fmt::{self, Debug};
 use std::hash::Hash;
 
 pub use forall::{Arbitrary, Claim, FnTactic, Forall, Outcome, Rejected, assume, forall};
+pub use report::{Conclusion, run_theorem};
 
 /// Bounds a model state needs so tactics can clone, hash and print it.
 /// Soundness: `Eq` must compare every field that affects behavior, and actions must be pure.

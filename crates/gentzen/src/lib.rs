@@ -20,7 +20,7 @@ pub fn bv_decide() -> BvDecide {
 
 impl FnTactic for BvDecide {
     fn name(&self) -> &'static str {
-        "bv_decide sampled; run `cargo kani --tests` to prove"
+        "bv_decide sampled; `cargo gentzen` proves it with Kani"
     }
 
     fn check<A: Arbitrary, C: Claim<A>>(&self, claim: &C) -> Verdict<A> {

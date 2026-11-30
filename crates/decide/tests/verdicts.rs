@@ -1,4 +1,5 @@
-use gentzen::{Verdict, check, decide};
+use gentzen_core::{Spec, Verdict};
+use gentzen_decide::decide;
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Default)]
 struct Vault {
@@ -32,7 +33,7 @@ impl Vault {
 
 #[test]
 fn verdicts_are_honest() {
-    let spec = check(Vault::default())
+    let spec = Spec::new(Vault::default(), decide())
         .action("deposit", [1, 5], Vault::deposit)
         .action("withdraw", [1, 5], Vault::withdraw)
         .theorem("no overdraft", |v| v.balance <= v.deposited)
@@ -53,7 +54,7 @@ fn verdicts_are_honest() {
 
 #[test]
 fn exhausted_budget_is_inconclusive() {
-    let spec = check(Vault::default())
+    let spec = Spec::new(Vault::default(), decide())
         .action("deposit", [1], Vault::uncapped_deposit)
         .theorem("anything", |_| true)
         .by(decide().max_states(10));

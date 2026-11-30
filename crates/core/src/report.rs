@@ -1,5 +1,6 @@
 //! Prints verdicts and, when `cargo gentzen` sets `GENTZEN_REPORT`, records them for its report.
 
+use std::cell::{Cell, RefCell};
 use std::fmt::Debug;
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -7,13 +8,97 @@ use std::path::Path;
 
 use crate::Verdict;
 
-/// The running test's name, which libtest gives its thread; it matches the Kani harness name.
+/// The running theorem's name, else the test's: libtest names its thread after the test.
 pub(crate) fn test_name() -> Option<String> {
-    std::thread::current().name().filter(|name| *name != "main").map(str::to_owned)
+    let theorem = THEOREM.with(|theorem| theorem.borrow().clone());
+    theorem.or_else(|| std::thread::current().name().filter(|name| *name != "main").map(str::to_owned))
+}
+
+thread_local! {
+    /// Set by `run_theorem` while a `#[gentzen::theorem]` runs.
+    static THEOREM: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// Verdicts (all, failing) recorded on this test thread, so `run_theorem` can check its body.
+    /// shortcut: verdicts from threads the body spawns are not counted; scope them if tactics go parallel.
+    static RECORDED: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+}
+
+/// Runs a `#[gentzen::theorem]` body: checking nothing, or panicking without a recorded
+/// failure, records an `error` so the report never shows a broken theorem as passing.
+#[doc(hidden)]
+pub fn run_theorem<R: Conclusion>(path: &str, doc: &str, body: impl FnOnce() -> R) -> R {
+    // Kani proofs record nothing; the guard is for `cargo test` runs.
+    #[cfg(kani)]
+    {
+        let _ = (path, doc);
+        return body();
+    }
+    #[cfg(not(kani))]
+    {
+        // `path` is `module_path!()::fn`; without the crate it matches libtest and Kani names.
+        let name = path.split_once("::").map_or(path, |(_, rest)| rest).to_owned();
+        THEOREM.with(|theorem| theorem.replace(Some(name.clone())));
+        // The first paragraph of the doc comment, as one line.
+        let lines = doc.lines().map(str::trim).skip_while(|line| line.is_empty());
+        let summary: Vec<&str> = lines.take_while(|line| !line.is_empty()).collect();
+        if !summary.is_empty() {
+            write("doc", &name, &summary.join(" "));
+        }
+        let (recorded, failed) = RECORDED.with(Cell::get);
+        let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) {
+            Ok(result) => result,
+            Err(payload) => {
+                THEOREM.with(|theorem| theorem.take());
+                if RECORDED.with(Cell::get).1 == failed {
+                    record("error", &name, panic_message(&*payload));
+                }
+                std::panic::resume_unwind(payload);
+            }
+        };
+        THEOREM.with(|theorem| theorem.take());
+        if let (Some(err), true) = (result.error(), RECORDED.with(Cell::get).1 == failed) {
+            record("error", &name, &format!("returned Err: {err}"));
+        } else if RECORDED.with(Cell::get).0 == recorded {
+            let detail = "no theorem checked: missing `.theorem(..)`, `.run()` or `.by(..)`";
+            record("error", &name, detail);
+            panic!("{detail}");
+        }
+        result
+    }
+}
+
+/// What a theorem fn may return, as with `#[test]`: `()` or a `Result` whose `Err` fails it.
+#[doc(hidden)]
+pub trait Conclusion {
+    fn error(&self) -> Option<String>;
+}
+impl Conclusion for () {
+    fn error(&self) -> Option<String> {
+        None
+    }
+}
+impl<E: Debug> Conclusion for Result<(), E> {
+    fn error(&self) -> Option<String> {
+        self.as_ref().err().map(|err| format!("{err:?}"))
+    }
+}
+
+pub(crate) fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
+    if payload.is::<crate::Rejected>() {
+        return "`assume` failed outside a `forall` claim";
+    }
+    let message = payload.downcast_ref::<String>().map(String::as_str);
+    message.or_else(|| payload.downcast_ref::<&str>().copied()).unwrap_or("panicked")
 }
 
 /// Appends `status \t name \t detail` to `$GENTZEN_REPORT/verdicts.tsv`.
 pub(crate) fn record(status: &str, name: &str, detail: &str) {
+    let failing = matches!(status, "refuted" | "inconclusive" | "error");
+    RECORDED.with(|n| n.set((n.get().0 + 1, n.get().1 + usize::from(failing))));
+    write(status, name, detail);
+}
+
+/// One `kind \t name \t text` line; `doc` lines carry a theorem's description, not a verdict.
+fn write(status: &str, name: &str, detail: &str) {
     let Some(dir) = std::env::var_os("GENTZEN_REPORT") else { return };
     let clean = |s: &str| s.replace(['\t', '\n'], " ");
     let line = format!("{status}\t{}\t{}\n", clean(name), clean(detail));

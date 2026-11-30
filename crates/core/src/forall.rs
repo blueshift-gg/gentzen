@@ -124,11 +124,7 @@ impl<A: Arbitrary, C: Claim<A>> Forall<A, C> {
                     }
                 }
                 Err(payload) => {
-                    let message = payload
-                        .downcast_ref::<String>()
-                        .map(String::as_str)
-                        .or_else(|| payload.downcast_ref::<&str>().copied())
-                        .unwrap_or("tactic panicked");
+                    let message = crate::report::panic_message(&*payload);
                     // Only a tactic's refutation message is a counterexample; other panics are errors.
                     let status = if message.contains("theorem refuted") { "refuted" } else { "error" };
                     crate::report::record(status, &name, &format!("{}: {message}", tactic.name()));

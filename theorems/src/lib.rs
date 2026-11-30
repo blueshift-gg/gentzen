@@ -1,12 +1,11 @@
-//! End-to-end tests of gentzen: small programs below, theorems about them in `theorems`,
-//! and regression tests of each tactic's verdicts in `decide` and `plausible`.
+//! Small programs below and `#[gentzen::theorem]`s about them in `theorems`; run `cargo gentzen`.
+//! Regression tests of each tactic's own verdicts live in that tactic's crate.
 
 #[cfg(test)]
-mod decide;
-#[cfg(test)]
-mod plausible;
-#[cfg(test)]
-mod theorems;
+mod common;
+// Kani cannot build the SVM, and none of these is a `bv_decide` theorem.
+#[cfg(all(test, not(kani)))]
+mod solana;
 
 /// Moves `amt` from one balance to another, failing instead of overflowing.
 pub fn transfer(from: u64, to: u64, amt: u64) -> Option<(u64, u64)> {
