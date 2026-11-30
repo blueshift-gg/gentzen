@@ -1,0 +1,10 @@
+[package]
+name = "gentzen-core"
+description = "Spec, properties and reports shared by every gentzen backend"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,62 @@
+use gentzen::{Verdict, check, decide};
+
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Default)]
+struct Vault {
+    balance: u8,
+    deposited: u8,
+}
+
+impl Vault {
+    fn deposit(&mut self, n: u8) -> Result<(), ()> {
+        if self.deposited + n > 20 {
+            return Err(());
+        }
+        self.balance += n;
+        self.deposited += n;
+        Ok(())
+    }
+
+    fn withdraw(&mut self, n: u8) -> Result<(), ()> {
+        if n > self.balance {
+            return Err(());
+        }
+        self.balance -= n;
+        Ok(())
+    }
+
+    fn uncapped_deposit(&mut self, n: u8) {
+        self.balance = self.balance.wrapping_add(n);
+        self.deposited = self.deposited.wrapping_add(n);
+    }
+}
+
+#[test]
+fn verdicts_are_honest() {
+    let spec = check(Vault::default())
+        .action("deposit", [1, 5], Vault::deposit)
+        .action("withdraw", [1, 5], Vault::withdraw)
+        .theorem("no overdraft", |v| v.balance <= v.deposited)
+        .theorem("no overdraft, shallow", |v| v.balance <= v.deposited)
+        .by(decide().depth(2))
+        .theorem("balance under 7", |v| v.balance < 7)
+        .theorem("fees never exceed cap", |_| true)
+        .sorry("fees not modelled yet");
+
+    let verdicts = spec.verify();
+    assert!(matches!(verdicts[0], ("no overdraft", Verdict::Proved { .. })), "{verdicts:?}");
+    assert!(matches!(verdicts[1].1, Verdict::Bounded { depth: 2, .. }), "{verdicts:?}");
+    let Verdict::Refuted { trace } = &verdicts[2].1 else { panic!("{verdicts:?}") };
+    let labels: Vec<_> = trace.iter().map(|(label, _)| label.as_str()).collect();
+    assert_eq!(labels, ["init", "deposit(5)", "deposit(5)"]);
+    assert!(matches!(verdicts[3].1, Verdict::Sorry { .. }), "{verdicts:?}");
+}
+
+#[test]
+#[should_panic(expected = "inconclusive after")]
+fn exhausted_budget_fails_run() {
+    check(Vault::default())
+        .action("deposit", [1], Vault::uncapped_deposit)
+        .theorem("anything", |_| true)
+        .by(decide().max_states(10))
+        .run();
+}
