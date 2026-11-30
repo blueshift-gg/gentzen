@@ -1,0 +1,14 @@
+[package]
+name = "gentzen-tests"
+description = "End-to-end tests of gentzen; `cargo gentzen` in this directory shows a full report"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dev-dependencies]
+gentzen = { path = "../crates/gentzen" }
+
+[lints]
+workspace = true

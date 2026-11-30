@@ -114,11 +114,26 @@ impl<A: Arbitrary, C: Claim<A>> Forall<A, C> {
         }
         #[cfg(not(kani))]
         {
-            let name = std::any::type_name::<C>();
-            match tactic.check(&self.claim) {
-                Verdict::Proved { states } => println!("  ✓ proved   {name}  ({} over {states} inputs)", tactic.name()),
-                Verdict::Sampled { runs } => println!("  ~ sampled  {name}  ({}: {runs} runs)", tactic.name()),
-                other => panic!("theorem `{name}`: {other:?}"),
+            let name = crate::report::test_name().unwrap_or_else(|| std::any::type_name::<C>().to_owned());
+            // Function tactics panic on refutation; record it before the panic fails the test.
+            let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tactic.check(&self.claim)));
+            match checked {
+                Ok(verdict) => {
+                    if let Some(failure) = verdict.report(&name, tactic.name()) {
+                        panic!("{failure}");
+                    }
+                }
+                Err(payload) => {
+                    let message = payload
+                        .downcast_ref::<String>()
+                        .map(String::as_str)
+                        .or_else(|| payload.downcast_ref::<&str>().copied())
+                        .unwrap_or("tactic panicked");
+                    // Only a tactic's refutation message is a counterexample; other panics are errors.
+                    let status = if message.contains("theorem refuted") { "refuted" } else { "error" };
+                    crate::report::record(status, &name, &format!("{}: {message}", tactic.name()));
+                    std::panic::resume_unwind(payload);
+                }
             }
         }
     }

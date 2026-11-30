@@ -1,0 +1,10 @@
+[package]
+name = "cargo-gentzen"
+description = "cargo gentzen: run every gentzen tactic and print one evidence report"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true

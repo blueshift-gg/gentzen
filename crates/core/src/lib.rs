@@ -1,6 +1,7 @@
 //! Specs, theorems, tactics and verdicts shared by every gentzen tactic.
 
 mod forall;
+mod report;
 
 use std::fmt::{self, Debug};
 use std::hash::Hash;
@@ -157,40 +158,31 @@ impl<S: State> Spec<S> {
         self.theorems
             .iter()
             .map(|theorem| {
-                let verdict = match &theorem.proof {
-                    Proof::Default => self.default_tactic.check(self, theorem),
-                    Proof::By(tactic) => tactic.check(self, theorem),
-                    Proof::Sorry(reason) => Verdict::Sorry { reason: reason.clone() },
-                };
-                (theorem.name.as_str(), verdict)
+                (theorem.name.as_str(), self.check(theorem).1)
             })
             .collect()
     }
 
+    fn check(&self, theorem: &Theorem<S>) -> (&'static str, Verdict<S>) {
+        match &theorem.proof {
+            Proof::Default => (self.default_tactic.name(), self.default_tactic.check(self, theorem)),
+            Proof::By(tactic) => (tactic.name(), tactic.check(self, theorem)),
+            Proof::Sorry(reason) => ("sorry", Verdict::Sorry { reason: reason.clone() }),
+        }
+    }
+
     /// Prints the report and panics if any theorem is refuted or inconclusive.
     pub fn run(self) {
-        let mut failures = Vec::new();
-        for (name, verdict) in self.verify() {
-            match verdict {
-                Verdict::Proved { states } => println!("  ✓ proved        {name}  (all {states} reachable states)"),
-                Verdict::Bounded { states, depth } => {
-                    println!("  ~ bounded       {name}  ({states} states, depth ≤ {depth})")
-                }
-                Verdict::Sampled { runs } => println!("  ~ sampled       {name}  ({runs} runs)"),
-                Verdict::Sorry { reason } => println!("  ? sorry         {name} — {reason}"),
-                Verdict::Inconclusive { states } => failures.push(format!(
-                    "theorem `{name}` inconclusive after {states} states: raise the budget or accept a bound with `.depth(n)`"
-                )),
-                Verdict::Refuted { trace } => {
-                    let steps: Vec<_> = trace
-                        .iter()
-                        .enumerate()
-                        .map(|(i, (label, state))| format!("  {i:>3}  {label}  →  {state:?}"))
-                        .collect();
-                    failures.push(format!("theorem `{name}` refuted:\n{}", steps.join("\n")));
-                }
-            }
-        }
+        let test = report::test_name();
+        let failures: Vec<_> = self
+            .theorems
+            .iter()
+            .filter_map(|theorem| {
+                let name = test.as_ref().map_or_else(|| theorem.name.clone(), |test| format!("{test}: {}", theorem.name));
+                let (tactic, verdict) = self.check(theorem);
+                verdict.report(&name, tactic)
+            })
+            .collect();
         assert!(failures.is_empty(), "{}", failures.join("\n\n"));
     }
 }

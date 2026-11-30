@@ -2,6 +2,7 @@
 
 pub use gentzen_core::*;
 pub use gentzen_decide::{Decide, decide};
+pub use gentzen_macros::theorem;
 pub use gentzen_plausible::{Plausible, plausible};
 
 /// Starts a spec from `init`; theorems without `.by()` use `decide()`.

@@ -52,11 +52,11 @@ fn verdicts_are_honest() {
 }
 
 #[test]
-#[should_panic(expected = "inconclusive after")]
-fn exhausted_budget_fails_run() {
-    check(Vault::default())
+fn exhausted_budget_is_inconclusive() {
+    let spec = check(Vault::default())
         .action("deposit", [1], Vault::uncapped_deposit)
         .theorem("anything", |_| true)
-        .by(decide().max_states(10))
-        .run();
+        .by(decide().max_states(10));
+    let verdicts = spec.verify();
+    assert!(matches!(verdicts[0].1, Verdict::Inconclusive { .. }), "{verdicts:?}");
 }
