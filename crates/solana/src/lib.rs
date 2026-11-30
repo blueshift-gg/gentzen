@@ -45,10 +45,17 @@ impl Debug for Accounts {
             write!(f, "{separator}{}: {}", label(key), account.lamports)?;
             if !account.data.is_empty() || account.owner != Pubkey::default() {
                 // The first 16 bytes, so a trace shows what an instruction wrote.
-                let shown: String = account.data.iter().take(16).map(|b| format!("{b:02x}")).collect();
-                let more = if account.data.len() > 16 { "…" } else { "" };
-                let data = if shown.is_empty() { String::new() } else { format!(" {shown}{more}") };
-                write!(f, " ({} bytes{data}, owner {})", account.data.len(), label(&account.owner))?;
+                write!(f, " ({} bytes", account.data.len())?;
+                if !account.data.is_empty() {
+                    f.write_str(" ")?;
+                }
+                for byte in account.data.iter().take(16) {
+                    write!(f, "{byte:02x}")?;
+                }
+                if account.data.len() > 16 {
+                    f.write_str("…")?;
+                }
+                write!(f, ", owner {})", label(&account.owner))?;
             }
         }
         Ok(())

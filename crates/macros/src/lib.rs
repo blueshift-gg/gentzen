@@ -133,6 +133,9 @@ fn settings(attr: TokenStream) -> Result<Settings, &'static str> {
     let mut tokens: Vec<TokenTree> = attr.into_iter().collect();
     if matches!(tokens.last(), Some(TokenTree::Punct(comma)) if comma.as_char() == ',') {
         tokens.pop();
+        if tokens.is_empty() {
+            return Err("expected `key = value`, e.g. `by = plausible, runs = 5_000`");
+        }
     }
     let mut settings = Settings {
         tactic: None,
@@ -178,6 +181,16 @@ fn settings(attr: TokenStream) -> Result<Settings, &'static str> {
             ("description", [TokenTree::Literal(_)]) => return Err("`description` is given twice"),
             ("description", _) => return Err("`description` takes a string literal"),
             (key, value) => {
+                // `runs = 5, seed 3`: a comma then a bare word is a setting missing its `=`.
+                let missing_eq = value.windows(2).enumerate().any(|(at, pair)| match pair {
+                    [TokenTree::Punct(comma), TokenTree::Ident(_)] if comma.as_char() == ',' => {
+                        matches!(value.get(at + 2), None | Some(TokenTree::Literal(_) | TokenTree::Ident(_)))
+                    }
+                    _ => false,
+                });
+                if missing_eq {
+                    return Err("expected `key = value` after `,`, e.g. `runs = 5_000, seed = 7`");
+                }
                 let value: TokenStream = value.iter().cloned().collect();
                 settings.options.push_str(&format!(".{key}({value})"));
             }

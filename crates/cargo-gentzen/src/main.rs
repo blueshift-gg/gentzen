@@ -130,13 +130,11 @@ fn main() -> ExitCode {
         ok &= run_kani(&packages, filter, timeout_secs, &mut report, mode == "prove");
     }
     // Names are `package/module::fn`; with one package the prefix only adds noise.
-    if let [package] = packages.as_slice() {
-        let prefix = format!("{package}/");
-        let strip = |name: String| name.strip_prefix(&prefix).map(str::to_owned).unwrap_or(name);
-        report = report.into_iter().map(|(name, entry)| (strip(name), entry)).collect();
-        docs = docs.into_iter().map(|(name, doc)| (strip(name), doc)).collect();
-    }
-    print_report(&report, &docs);
+    let prefix = match packages.as_slice() {
+        [package] => format!("{package}/"),
+        _ => String::new(),
+    };
+    print_report(&report, &docs, &prefix);
     let failed = report.values().any(|entry| failing(&entry.status));
     if ok && !failed { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
@@ -422,7 +420,7 @@ fn by_status(status: &str, text: &str) -> String {
 }
 
 /// One heading per theorem fn (with its description from `docs`), its properties below it.
-fn print_report(report: &BTreeMap<String, Entry>, docs: &BTreeMap<String, String>) {
+fn print_report(report: &BTreeMap<String, Entry>, docs: &BTreeMap<String, String>, prefix: &str) {
     println!("\n{}", bold("gentzen report"));
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     // `.run()` rows are `<theorem fn>: <property>`; `forall` and Kani rows are the fn alone.
@@ -433,7 +431,7 @@ fn print_report(report: &BTreeMap<String, Entry>, docs: &BTreeMap<String, String
     }
     for (theorem, rows) in theorems {
         let doc = docs.get(theorem).map(|doc| dim(&format!(" — {doc}"))).unwrap_or_default();
-        println!("  {theorem}{doc}");
+        println!("  {}{doc}", theorem.strip_prefix(prefix).unwrap_or(theorem));
         for (property, entry) in rows {
             print_row(property, entry);
             *counts.entry(&entry.status).or_default() += 1;
