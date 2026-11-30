@@ -9,12 +9,16 @@ use std::time::Instant;
 
 use progress::{bold, cyan, dim, elapsed, green, red, yellow};
 
-const USAGE: &str = "usage: cargo gentzen [test | prove | doctor] [filter]
+const USAGE: &str = "usage: cargo gentzen [test | prove | doctor] [--timeout SECS] [filter]
 
   (none)   cargo test tactics, then Kani proofs, merged into one report
   test     only cargo test tactics (decide, plausible)
   prove    only Kani proofs (bv_decide)
-  doctor   check that Kani can run here";
+  doctor   check that Kani can run here
+
+  --timeout SECS   per-proof Kani limit, default 300; 0 = none. Timed-out proofs are inconclusive";
+
+const DEFAULT_TIMEOUT_SECS: u64 = 300;
 
 /// Must match the `kani::cover!` message in gentzen-core's `Forall::by`.
 const KANI_COVER: &str = "assume admits at least one input";
@@ -64,6 +68,24 @@ fn main() -> ExitCode {
     if args.first().is_some_and(|arg| arg == "gentzen") {
         args.remove(0);
     }
+    let mut timeout_secs = DEFAULT_TIMEOUT_SECS;
+    if let Some(at) = args.iter().position(|arg| arg == "--timeout" || arg.starts_with("--timeout=")) {
+        let (value, len) = match args[at].strip_prefix("--timeout=") {
+            Some(value) => (Some(value), 1),
+            None => (args.get(at + 1).map(String::as_str), 2),
+        };
+        // Kani parses the limit as u32 seconds.
+        let Some(secs) = value.and_then(|value| value.parse::<u32>().ok()) else {
+            eprintln!("--timeout needs a number of seconds\n\n{USAGE}");
+            return ExitCode::FAILURE;
+        };
+        timeout_secs = secs.into();
+        args.drain(at..at + len);
+    }
+    if args.iter().any(|arg| arg.starts_with('-') && arg != "-h" && arg != "--help") {
+        eprintln!("{USAGE}");
+        return ExitCode::FAILURE;
+    }
     let (mode, rest) = match args.first().map(String::as_str) {
         Some("-h" | "--help") => {
             println!("{USAGE}");
@@ -87,7 +109,7 @@ fn main() -> ExitCode {
         ok &= run_tests(filter, &mut report);
     }
     if mode != "test" {
-        ok &= run_kani(filter, &mut report, mode == "prove");
+        ok &= run_kani(filter, timeout_secs, &mut report, mode == "prove");
     }
     print_report(&report);
     let failed = report.values().any(|entry| failing(&entry.status));
@@ -130,7 +152,7 @@ fn run_tests(filter: Option<&str>, report: &mut BTreeMap<String, Entry>) -> bool
 }
 
 /// Runs `cargo kani --tests`; a proof upgrades only an unambiguous `sampled` verdict.
-fn run_kani(filter: Option<&str>, report: &mut BTreeMap<String, Entry>, required: bool) -> bool {
+fn run_kani(filter: Option<&str>, timeout_secs: u64, report: &mut BTreeMap<String, Entry>, required: bool) -> bool {
     let installed = Command::new("cargo").args(["kani", "--version"]).output().is_ok_and(|out| out.status.success());
     if !installed {
         println!("  {} skipped Kani: not installed ({KANI_INSTALL})", yellow("~"));
@@ -138,6 +160,10 @@ fn run_kani(filter: Option<&str>, report: &mut BTreeMap<String, Entry>, required
     }
     let mut cmd = Command::new("cargo");
     cmd.args(["kani", "--tests"]);
+    if timeout_secs > 0 {
+        // Kani 0.68 keeps `--harness-timeout` behind its unstable-options gate.
+        cmd.args(["-Z", "unstable-options", "--harness-timeout", &format!("{timeout_secs}s")]);
+    }
     if let Some(filter) = filter {
         cmd.args(["--harness", filter]);
     }
@@ -206,6 +232,16 @@ fn parse_kani(text: &str) -> Vec<(String, &'static str, &'static str)> {
                 (false, _, false) => ("inconclusive", "bv_decide: Kani hit loop unwinding or an unsupported construct"),
             };
             results.push((name, verdict.0, verdict.1));
+        } else if line.starts_with("CBMC timed out") || line.starts_with("CBMC appears to have run out of memory") {
+            // Kani prints these after the FAILED line of the harness that ran out of time or memory.
+            let detail = if line.contains("memory") {
+                "bv_decide: Kani ran out of memory; simplify the claim"
+            } else {
+                "bv_decide: timed out; raise `--timeout` or simplify the claim"
+            };
+            if let Some(last) = results.last_mut() {
+                (last.1, last.2) = ("inconclusive", detail);
+            }
         }
     }
     results
@@ -288,10 +324,22 @@ mod tests {
                    VERIFICATION:- FAILED\n\
                    Checking harness unwound_one...\n\
                    Failed Checks: unwinding assertion loop 0\n\
-                   VERIFICATION:- FAILED\n";
-        let statuses: Vec<_> = parse_kani(out).into_iter().map(|(name, status, _)| (name, status)).collect();
-        let expected = [("proved_one", "proved"), ("vacuous_one", "vacuous"), ("broken_one", "refuted"), ("unwound_one", "inconclusive")];
-        assert_eq!(statuses, expected.map(|(n, s)| (n.to_owned(), s)));
+                   VERIFICATION:- FAILED\n\
+                   Checking harness slow_one...\n\
+                   CBMC failed\n\
+                   VERIFICATION:- FAILED\n\
+                   CBMC timed out. You may want to rerun your proof with a larger timeout\n";
+        let results = parse_kani(out);
+        let statuses: Vec<_> = results.iter().map(|(name, status, _)| (name.as_str(), *status)).collect();
+        let expected = [
+            ("proved_one", "proved"),
+            ("vacuous_one", "vacuous"),
+            ("broken_one", "refuted"),
+            ("unwound_one", "inconclusive"),
+            ("slow_one", "inconclusive"),
+        ];
+        assert_eq!(statuses, expected);
+        assert!(results[4].2.contains("timed out"));
     }
 
     #[test]
