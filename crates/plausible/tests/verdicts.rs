@@ -9,7 +9,7 @@ fn transfer(from: u64, to: u64, amt: u64) -> Option<(u64, u64)> {
 
 // Calls the tactic directly so this expected refutation is not recorded in `cargo gentzen` reports.
 #[test]
-#[should_panic(expected = "theorem refuted by plausible")]
+#[should_panic(expected = "theorem refuted")]
 fn always_succeeds_is_refuted() {
     plausible().check(&|from: u64, to: u64, amt: u64| transfer(from, to, amt).is_some());
 }

@@ -4,10 +4,9 @@
 use gentzen::{Spec, check};
 use gentzen_solana::{
     Account, AccountMeta, Accounts, Instruction, InstructionError, Pubkey, Svm, address,
-    system_program,
+    system_program, wallet,
 };
 use pinocchio_vault::{DEPOSIT, WITHDRAW};
-use solana_system_interface::program::ID as SYSTEM;
 
 /// `Rent::default().minimum_balance(0)` plus 10: rent lets a wallet spend only 10 lamports,
 /// which keeps the states `decide` must visit few.
@@ -36,9 +35,10 @@ fn act(
     }
 }
 
-/// alice's vault holding only its rent; alice and bob, each holding `wallet`, deposit and
-/// withdraw, bob also as an unsigned alice. Returns the spec and `[alice, bob, vault, program]`.
-fn vault_spec(amounts: Option<&[u32]>, wallet: u64) -> (Spec<Accounts>, [Pubkey; 4]) {
+/// alice's vault holding only its rent; alice and bob, each holding `funds`, deposit and
+/// withdraw, bob also as an unsigned alice. States that only alice's signature takes from the
+/// vault and bob never gains; returns the spec and `[alice, bob, vault, program]`.
+fn vault_spec(amounts: Option<&[u32]>, funds: u64) -> (Spec<Accounts>, [Pubkey; 4]) {
     let keys @ [alice, bob, vault, program] =
         ["alice", "bob", "vault", "vault_program"].map(address);
     let svm = Svm::default().program(&program, "pinocchio_vault").rent();
@@ -62,8 +62,8 @@ fn vault_spec(amounts: Option<&[u32]>, wallet: u64) -> (Spec<Accounts>, [Pubkey;
         }
     };
     let spec = check(Accounts(vec![
-        (alice, Account::new(wallet, 0, &SYSTEM)),
-        (bob, Account::new(wallet, 0, &SYSTEM)),
+        (alice, wallet(funds)),
+        (bob, wallet(funds)),
         (vault, vault_account),
         (system, system_account),
     ]))
@@ -88,7 +88,15 @@ fn vault_spec(amounts: Option<&[u32]>, wallet: u64) -> (Spec<Accounts>, [Pubkey;
         svm.instruction(withdraw(bob, true)),
     );
     let unsigned = svm.instruction(withdraw(alice, false));
-    let spec = act(spec, amounts, "bob withdraws as alice unsigned", unsigned);
+    let spec = act(spec, amounts, "bob withdraws as alice unsigned", unsigned)
+        .step_theorem(
+            "only a signed alice takes from the vault",
+            move |before, label, after| {
+                after.get(&vault).lamports >= before.get(&vault).lamports
+                    || label.starts_with("alice withdraws(")
+            },
+        )
+        .theorem("bob never gains", move |s| s.get(&bob).lamports <= funds);
     (spec, keys)
 }
 
@@ -96,15 +104,7 @@ fn vault_spec(amounts: Option<&[u32]>, wallet: u64) -> (Spec<Accounts>, [Pubkey;
 #[gentzen::theorem(by = decide)]
 fn only_the_owner_withdraws() -> Spec<Accounts> {
     let (spec, [alice, bob, vault, program]) = vault_spec(Some(&[1, 5]), WALLET);
-    spec.step_theorem(
-        "only a signed alice takes from the vault",
-        move |before, label, after| {
-            after.get(&vault).lamports >= before.get(&vault).lamports
-                || label.starts_with("alice withdraws(")
-        },
-    )
-    .theorem("bob never gains", move |s| s.get(&bob).lamports <= WALLET)
-    .theorem("lamports conserved", move |s| {
+    spec.theorem("lamports conserved", move |s| {
         let total: u64 = [alice, bob, vault]
             .iter()
             .map(|key| s.get(key).lamports)
@@ -124,13 +124,5 @@ fn only_the_owner_withdraws() -> Spec<Accounts> {
 /// For any amount, not just the listed ones, nobody but a signed alice takes from the vault.
 #[gentzen::theorem(by = plausible, runs = 100)]
 fn no_amount_lets_others_withdraw() -> Spec<Accounts> {
-    let (spec, [_, bob, vault, _]) = vault_spec(None, SOL);
-    spec.step_theorem(
-        "only a signed alice takes from the vault",
-        move |before, label, after| {
-            after.get(&vault).lamports >= before.get(&vault).lamports
-                || label.starts_with("alice withdraws(")
-        },
-    )
-    .theorem("bob never gains", move |s| s.get(&bob).lamports <= SOL)
+    vault_spec(None, SOL).0
 }

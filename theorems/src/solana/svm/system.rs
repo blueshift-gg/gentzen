@@ -1,12 +1,8 @@
 //! Solana runtime rules as theorems: instructions run on a real SVM, `decide` tries every order.
 
 use gentzen::{Spec, check};
-use gentzen_solana::{Account, Accounts, Svm, address};
+use gentzen_solana::{Accounts, Svm, address, wallet};
 use solana_system_interface::{instruction as system, program::ID as SYSTEM};
-
-fn wallet(lamports: u64) -> Account {
-    Account::new(lamports, 0, &SYSTEM)
-}
 
 fn total(s: &Accounts) -> u64 {
     s.0.iter().map(|(_, account)| account.lamports).sum()

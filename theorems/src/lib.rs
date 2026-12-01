@@ -1,4 +1,5 @@
-//! Small programs below and `#[gentzen::theorem]`s about them in `theorems`; run `cargo gentzen`.
+//! Small programs below, `#[gentzen::theorem]`s about them in `common` and `solana`; run
+//! `cargo gentzen`.
 //! Regression tests of each tactic's own verdicts live in that tactic's crate.
 
 #[cfg(test)]
@@ -21,6 +22,7 @@ pub fn fee(amount: u64, bps: u16) -> u64 {
 
 /// A vault that caps total deposits at 20 and never pays out more than it holds.
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Default)]
+#[cfg_attr(test, derive(gentzen::Arbitrary))]
 pub struct Vault {
     pub balance: u8,
     pub deposited: u8,
@@ -28,7 +30,7 @@ pub struct Vault {
 
 impl Vault {
     pub fn deposit(&mut self, n: u8) -> Result<(), &'static str> {
-        if self.deposited + n > 20 {
+        if self.deposited.checked_add(n).is_none_or(|total| total > 20) {
             return Err("deposit cap reached");
         }
         self.balance += n;

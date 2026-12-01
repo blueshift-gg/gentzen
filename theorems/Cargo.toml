@@ -8,11 +8,11 @@ license.workspace = true
 publish = false
 
 [dev-dependencies]
-gentzen = { path = "../crates/gentzen" }
+gentzen.workspace = true
 
 # Kani compiles every dependency and cannot build the SVM; theorems without `by = bv_decide` are not built under Kani.
 [target.'cfg(not(kani))'.dev-dependencies]
-gentzen-solana = { path = "../crates/solana" }
+gentzen-solana.workspace = true
 pinocchio-vault = { path = "programs/pinocchio-vault", features = [
     "no-entrypoint",
 ] } # instruction tags; its `.so` is in tests/fixtures

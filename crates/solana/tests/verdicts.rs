@@ -1,32 +1,29 @@
 use gentzen_core::{Spec, Verdict};
 use gentzen_decide::decide;
-use gentzen_solana::{Account, Accounts, Pubkey, Svm};
-use solana_system_interface::{instruction::transfer, program::ID as SYSTEM};
+use gentzen_solana::{Accounts, Pubkey, Svm, wallet};
+use solana_system_interface::instruction::transfer;
 
 // Real system-program transfers: overdrafts fail in the runtime, so `decide` never enters them.
 #[test]
 fn system_transfers_on_the_svm() {
     let (alice, bob) = (Pubkey::new_unique(), Pubkey::new_unique());
     let svm = Svm::default();
-    let spec = Spec::new(Accounts(vec![
-        (alice, Account::new(10, 0, &SYSTEM)),
-        (bob, Account::new(0, 0, &SYSTEM)),
-    ]))
-    .by(decide())
-    .action(
-        "alice pays",
-        [5, 7],
-        svm.instruction(move |amt| transfer(&alice, &bob, amt)),
-    )
-    .action(
-        "bob pays",
-        [3],
-        svm.instruction(move |amt| transfer(&bob, &alice, amt)),
-    )
-    .theorem("lamports conserved", move |s| {
-        s.get(&alice).lamports + s.get(&bob).lamports == 10
-    })
-    .theorem("alice never empties", move |s| s.get(&alice).lamports > 0);
+    let spec = Spec::new(Accounts(vec![(alice, wallet(10)), (bob, wallet(0))]))
+        .by(decide())
+        .action(
+            "alice pays",
+            [5, 7],
+            svm.instruction(move |amt| transfer(&alice, &bob, amt)),
+        )
+        .action(
+            "bob pays",
+            [3],
+            svm.instruction(move |amt| transfer(&bob, &alice, amt)),
+        )
+        .theorem("lamports conserved", move |s| {
+            s.get(&alice).lamports + s.get(&bob).lamports == 10
+        })
+        .theorem("alice never empties", move |s| s.get(&alice).lamports > 0);
 
     let verdicts = spec.verify();
     assert!(
@@ -61,9 +58,9 @@ fn transactions_are_atomic_and_rent_is_enforced() {
         }
     };
     let spec = Spec::new(Accounts(vec![
-        (alice, Account::new(10 * exempt, 0, &SYSTEM)),
-        (bob, Account::new(0, 0, &SYSTEM)),
-        (carol, Account::new(0, 0, &SYSTEM)),
+        (alice, wallet(10 * exempt)),
+        (bob, wallet(0)),
+        (carol, wallet(0)),
     ]))
     .by(decide())
     .action("relay", [exempt], svm.transaction(alice, relay(1)))

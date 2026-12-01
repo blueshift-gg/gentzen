@@ -13,11 +13,10 @@ fn transfer_conserves(from: u64, to: u64, amt: u64) -> bool {
 }
 
 /// A fee of at most 100% never exceeds the amount it is charged on.
-///
-/// Precondition with `assume`: only fee rates up to 100% are meaningful.
-/// Sampled, not proved: Kani times out on the 64-bit division (u128, u64 and kissat all >120s).
+// Sampled, not proved: Kani times out on the 64-bit division (u128, u64 and kissat all >120s).
 #[gentzen::theorem(by = plausible)]
 fn fee_never_exceeds_amount(amount: u64, bps: u16) -> bool {
+    // Only fee rates up to 100% are meaningful.
     assume(bps <= 10_000);
     fee(amount, bps) <= amount
 }
@@ -42,4 +41,33 @@ fn vault_invariants() -> Spec<Vault> {
         .theorem("deposits capped", |v| v.deposited <= 20)
         .theorem("fees accrue to the treasury", |_| true)
         .sorry("fees are not modelled yet")
+}
+
+/// A vault operation with any amount: the step of the induction below.
+#[derive(Clone, Debug, gentzen::Arbitrary)]
+enum VaultOp {
+    Deposit(u8),
+    Withdraw(u8),
+}
+
+fn vault_invariant(v: &Vault) -> bool {
+    v.balance <= v.deposited && v.deposited <= 20
+}
+
+/// The vault's invariant holds in every reachable state, for any amount, by induction.
+// Base case: it holds at the start. Step: any operation from any state inside it stays inside.
+#[gentzen::theorem(by = bv_decide)]
+fn vault_invariant_by_induction(deposited: u8, balance: u8, op: VaultOp) -> bool {
+    // Every state inside the invariant, built directly: `assume` would reject 99.6% of samples.
+    let deposited = deposited % 21;
+    let vault = Vault {
+        balance: balance % (deposited + 1),
+        deposited,
+    };
+    let mut next = vault.clone();
+    let _ = match op {
+        VaultOp::Deposit(n) => next.deposit(n),
+        VaultOp::Withdraw(n) => next.withdraw(n),
+    };
+    vault_invariant(&Vault::default()) && vault_invariant(&next)
 }

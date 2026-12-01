@@ -13,6 +13,8 @@ gentzen-core = { path = "crates/core", version = "0.1.0" }
 gentzen-decide = { path = "crates/decide", version = "0.1.0" }
 gentzen-plausible = { path = "crates/plausible", version = "0.1.0" }
 gentzen-macros = { path = "crates/macros", version = "0.1.0" }
+gentzen = { path = "crates/gentzen", version = "0.1.0" }
+gentzen-solana = { path = "crates/solana", version = "0.1.0" }
 bolero = "0.13"
 bolero-generator = "0.13"
 

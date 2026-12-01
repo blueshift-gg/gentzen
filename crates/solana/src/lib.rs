@@ -30,6 +30,11 @@ pub fn address(name: &str) -> Pubkey {
     Pubkey::new_from_array(bytes)
 }
 
+/// A plain wallet: `lamports`, no data, owned by the system program (the all-zero address).
+pub fn wallet(lamports: u64) -> Account {
+    Account::new(lamports, 0, &Pubkey::default())
+}
+
 /// The system program's account; track it when a program calls the system program (CPI).
 pub fn system_program() -> (Pubkey, Account) {
     mollusk_svm::program::keyed_account_for_system_program()
@@ -103,7 +108,7 @@ impl Hash for Accounts {
 /// A Solana VM with the builtin programs (system, loaders) loaded; add yours with `.program()`.
 pub struct Svm {
     mollusk: Rc<Mollusk>,
-    /// Whether a step may leave an account newly rent-paying; see `rent()`.
+    /// Whether to reject a step that leaves an account newly rent-paying; see `rent()`.
     rent: bool,
     /// The `.so` files loaded by `program()`, for `trusted()`.
     programs: Vec<String>,
@@ -138,17 +143,16 @@ impl Svm {
         self
     }
 
-    /// What its verdicts rely on, for `Spec::trusting`: the mollusk SVM, with its builtin programs, and
-    /// every loaded `.so`, which the theorems test as compiled, not as written.
+    /// For `Spec::trusting`: the mollusk SVM, with its builtins, and every loaded `.so`, which
+    /// the theorems test as compiled, not as written.
     pub fn trusted(&self) -> String {
         let mut trusted = vec!["the mollusk SVM".to_owned()];
         trusted.extend(self.programs.iter().cloned());
         trusted.join(", ")
     }
 
-    /// Rejects a step that leaves an account rent-paying, unless it already was and kept its
-    /// size without gaining lamports: the runtime's rule behind `InsufficientFundsForRent`.
-    /// Call it before `.instruction()`; actions built earlier keep the old setting.
+    /// Rejects a step that leaves an account newly rent-paying, as the runtime does
+    /// (`InsufficientFundsForRent`). Call it before `.instruction()`: earlier actions ignore it.
     pub fn rent(mut self) -> Self {
         self.rent = true;
         self
@@ -172,9 +176,8 @@ impl Svm {
         }
     }
 
-    /// A `Spec::action` that executes `build(arg)` as one transaction paid (and so signed) by
-    /// `payer`: signer and writable flags combine across its instructions, and all of them
-    /// apply or none does.
+    /// A `Spec::action` that executes `build(arg)` as one transaction paid and signed by `payer`:
+    /// flags combine across its instructions, and all of them apply or none does.
     pub fn transaction<A>(
         &self,
         payer: Pubkey,
@@ -185,10 +188,7 @@ impl Svm {
             let result =
                 svm.process_transaction_instructions(&build(arg), &accounts.0, Some(&payer));
             result.raw_result?;
-            if let Some(at) = rent
-                .then(|| rent_breaks(&svm, &accounts.0, &result.resulting_accounts))
-                .flatten()
-            {
+            if rent && let Some(at) = rent_breaks(&svm, &accounts.0, &result.resulting_accounts) {
                 let account_index = u8::try_from(at).unwrap_or(u8::MAX);
                 return Err(TransactionError::InsufficientFundsForRent { account_index });
             }

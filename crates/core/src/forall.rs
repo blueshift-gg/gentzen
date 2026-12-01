@@ -142,7 +142,7 @@ impl<A: Arbitrary, C: Claim<A>> Forall<A, C> {
                     } else {
                         "error"
                     };
-                    crate::report::record(status, &name, &format!("{}: {message}", tactic.name()));
+                    crate::report::record(status, &name, tactic.name(), message);
                     std::panic::resume_unwind(payload);
                 }
             }

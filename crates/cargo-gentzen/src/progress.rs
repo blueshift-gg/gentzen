@@ -1,7 +1,6 @@
 //! Terminal output: ANSI colors and a live ticker, both off when stdout is not a terminal or `NO_COLOR` is set.
 
 use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
-// shortcut: a grandchild that inherits the pipes and outlives the child keeps `run` waiting for EOF.
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
@@ -120,15 +119,6 @@ impl Ticker {
         (state.label, state.since) = (label.to_owned(), Instant::now());
     }
 
-    /// Prints a finished line above the spinner.
-    pub fn line(&self, text: &str) {
-        let _state = self.lock();
-        if live() {
-            print!("\r\x1b[2K");
-        }
-        println!("{text}");
-    }
-
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.state
             .lock()
@@ -161,6 +151,7 @@ impl Run {
 }
 
 /// Runs `cmd` under a ticker labelled `label`, handing each stdout line to `on_line` as it arrives.
+// shortcut: a grandchild that inherits the pipes and outlives the child keeps `run` waiting for EOF.
 pub fn run(label: &str, cmd: &mut Command, mut on_line: impl FnMut(&str, &Ticker)) -> Option<Run> {
     let started = Instant::now();
     let mut child = cmd

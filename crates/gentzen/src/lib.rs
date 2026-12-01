@@ -20,12 +20,12 @@ pub fn bv_decide() -> BvDecide {
 
 impl FnTactic for BvDecide {
     fn name(&self) -> &'static str {
-        "bv_decide sampled; `cargo gentzen` proves it with Kani"
+        "bv_decide"
     }
 
     // This is only the sampled run; cargo-gentzen labels the Kani proof as trusting Kani and CBMC.
     fn trusts(&self) -> &'static str {
-        "bolero's generators"
+        FnTactic::trusts(&plausible())
     }
 
     fn check<A: Arbitrary, C: Claim<A>>(&self, claim: &C) -> Verdict<A> {

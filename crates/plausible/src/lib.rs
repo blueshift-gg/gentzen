@@ -1,6 +1,5 @@
 //! `plausible`: random inputs with shrinking, like Lean's `plausible`. Evidence, never proof.
-//! For a spec it takes random walks of random actions and arguments from `init`; these are
-//! not shrunk, so a refutation shows the first failing walk found.
+//! For a spec, random walks from `init`; those are not shrunk: a refutation is the first found.
 
 use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -9,6 +8,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use gentzen_core::{
     Arbitrary, Claim, FnTactic, Judged, Rejected, Spec, State, Tactic, Theorem, Verdict,
 };
+
+/// What every plausible verdict relies on: random inputs are only as good as their generators.
+const TRUSTS: &str = "bolero's generators";
 
 #[derive(Debug, Clone)]
 pub struct Plausible {
@@ -48,7 +50,7 @@ impl FnTactic for Plausible {
     }
 
     fn trusts(&self) -> &'static str {
-        "bolero's generators"
+        TRUSTS
     }
 
     fn check<A: Arbitrary, C: Claim<A>>(&self, claim: &C) -> Verdict<A> {
@@ -58,7 +60,7 @@ impl FnTactic for Plausible {
         })) {
             // Only a failing claim is a refutation; anything else is a bolero failure.
             if tally.refuted.load(Ordering::Relaxed) {
-                panic!("theorem refuted by plausible; shrunk input printed above");
+                panic!("theorem refuted; shrunk input printed above");
             }
             resume_unwind(payload);
         }
@@ -114,7 +116,7 @@ impl<S: State> Tactic<S> for Plausible {
     }
 
     fn trusts(&self) -> &'static str {
-        "bolero's generators"
+        TRUSTS
     }
 
     fn check(&self, spec: &Spec<S>, theorem: &Theorem<S>) -> Verdict<S> {

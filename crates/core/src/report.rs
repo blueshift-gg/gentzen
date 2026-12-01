@@ -52,21 +52,21 @@ pub fn run_theorem(package: &str, path: &str, doc: &str, body: impl FnOnce()) {
             .skip_while(|line| line.is_empty());
         let summary: Vec<&str> = lines.take_while(|line| !line.is_empty()).collect();
         if !summary.is_empty() {
-            write("doc", &name, &summary.join(" "));
+            write("doc", &name, "", &summary.join(" "));
         }
         THEOREM.with(|theorem| theorem.replace(Some(name.clone())));
         let (recorded, failed) = RECORDED.with(Cell::get);
         if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) {
             THEOREM.with(|theorem| theorem.take());
             if RECORDED.with(Cell::get).1 == failed {
-                record("error", &name, panic_message(&*payload));
+                record("error", &name, "", panic_message(&*payload));
             }
             std::panic::resume_unwind(payload);
         }
         THEOREM.with(|theorem| theorem.take());
         if RECORDED.with(Cell::get).0 == recorded {
             let detail = "no theorem checked: the spec has no `.theorem(..)`";
-            record("error", &name, detail);
+            record("error", &name, "", detail);
             panic!("{detail}");
         }
     }
@@ -82,20 +82,31 @@ pub(crate) fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
         .unwrap_or("panicked")
 }
 
-/// Appends `status \t name \t detail` to `$GENTZEN_REPORT/verdicts.tsv`.
-pub(crate) fn record(status: &str, name: &str, detail: &str) {
-    let failing = matches!(status, "refuted" | "inconclusive" | "unreachable" | "error");
-    RECORDED.with(|n| n.set((n.get().0 + 1, n.get().1 + usize::from(failing))));
-    write(status, name, detail);
+/// Statuses that fail a theorem; cargo-gentzen's `failing` must match, plus its Kani `vacuous`.
+fn failing(status: &str) -> bool {
+    matches!(status, "refuted" | "inconclusive" | "unreachable" | "error")
 }
 
-/// One `kind \t name \t text` line; `doc` lines carry a theorem's description, not a verdict.
-fn write(status: &str, name: &str, detail: &str) {
+/// Appends `status \t name \t tactic \t detail` to `$GENTZEN_REPORT/verdicts.tsv`.
+pub(crate) fn record(status: &str, name: &str, tactic: &str, detail: &str) {
+    let failed = usize::from(failing(status));
+    RECORDED.with(|n| n.set((n.get().0 + 1, n.get().1 + failed)));
+    write(status, name, tactic, detail);
+}
+
+/// One `kind \t name \t tactic \t text` line; `doc` lines carry a description, not a verdict.
+/// cargo-gentzen reads these four fields.
+fn write(status: &str, name: &str, tactic: &str, detail: &str) {
     let Some(dir) = std::env::var_os("GENTZEN_REPORT") else {
         return;
     };
     let clean = |s: &str| s.replace(['\t', '\n'], " ");
-    let line = format!("{status}\t{}\t{}\n", clean(name), clean(detail));
+    let line = format!(
+        "{status}\t{}\t{}\t{}\n",
+        clean(name),
+        clean(tactic),
+        clean(detail)
+    );
     // A single append-mode write per line keeps parallel test threads from interleaving.
     let path = Path::new(&dir).join("verdicts.tsv");
     let written = OpenOptions::new()
@@ -119,7 +130,7 @@ impl<S: Debug> Verdict<S> {
             Verdict::Checked { states } => (
                 "✓",
                 "checked",
-                format!("{tactic}: all {states} states of a finite model (the listed arguments)"),
+                format!("all {states} states of a finite model (the listed arguments)"),
             ),
             Verdict::Reached { trace } => {
                 let labels: Vec<_> = trace
@@ -129,28 +140,22 @@ impl<S: Debug> Verdict<S> {
                     .collect();
                 let steps = trace.len() - 1;
                 let path = labels.join(" → ");
-                (
-                    "✓",
-                    "proved",
-                    format!("{tactic}: reached in {steps} steps: {path}"),
-                )
+                ("✓", "proved", format!("reached in {steps} steps: {path}"))
             }
             Verdict::Unreachable { states } => (
                 "✗",
                 "unreachable",
-                format!("{tactic}: no step among all {states} reachable states satisfies it"),
+                format!("no step among all {states} reachable states satisfies it"),
             ),
-            Verdict::Bounded { states, depth } => (
-                "~",
-                "bounded",
-                format!("{tactic}: {states} states, depth ≤ {depth}"),
-            ),
-            Verdict::Sampled { runs } => ("~", "sampled", format!("{tactic}: {runs} runs")),
+            Verdict::Bounded { states, depth } => {
+                ("~", "bounded", format!("{states} states, depth ≤ {depth}"))
+            }
+            Verdict::Sampled { runs } => ("~", "sampled", format!("{runs} runs")),
             Verdict::Sorry { reason } => ("?", "sorry", reason.clone()),
             Verdict::Inconclusive { states } => (
                 "✗",
                 "inconclusive",
-                format!("{tactic}: no verdict within its budget ({states} states or walks)"),
+                format!("no verdict within its budget ({states} states or walks)"),
             ),
             Verdict::Refuted { trace } => {
                 let steps: Vec<_> = trace
@@ -158,27 +163,17 @@ impl<S: Debug> Verdict<S> {
                     .enumerate()
                     .map(|(i, (label, state))| format!("\n  {i:>3}  {label}  →  {state:?}"))
                     .collect();
-                ("✗", "refuted", format!("{tactic}:{}", steps.concat()))
+                ("✗", "refuted", format!("counterexample:{}", steps.concat()))
             }
         };
         // A passing verdict is only as good as what it trusts; sorry and failures claim nothing.
-        let passing = matches!(
-            self,
-            Verdict::Checked { .. }
-                | Verdict::Bounded { .. }
-                | Verdict::Sampled { .. }
-                | Verdict::Reached { .. }
-        );
+        let passing = !failing(status) && status != "sorry";
         let detail = match passing && !trusts.is_empty() {
             true => format!("{detail}; trusts {trusts}"),
             false => detail,
         };
-        println!("  {symbol} {status:<12} {name}  ({detail})");
-        record(status, name, &detail);
-        matches!(
-            self,
-            Verdict::Refuted { .. } | Verdict::Inconclusive { .. } | Verdict::Unreachable { .. }
-        )
-        .then(|| format!("theorem `{name}` {status} by {detail}"))
+        println!("  {symbol} {status:<12} {tactic:<10} {name}  ({detail})");
+        record(status, name, tactic, &detail);
+        failing(status).then(|| format!("theorem `{name}` {status} by {tactic}: {detail}"))
     }
 }

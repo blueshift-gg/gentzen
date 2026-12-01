@@ -1,6 +1,6 @@
 [package]
 name = "gentzen-core"
-description = "Spec, properties and reports shared by every gentzen backend"
+description = "Specs, theorems, verdicts and the report shared by every gentzen tactic"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

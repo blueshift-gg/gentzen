@@ -61,7 +61,7 @@ pub trait Tactic<S> {
     fn check(&self, spec: &Spec<S>, theorem: &Theorem<S>) -> Verdict<S>;
 }
 
-/// What a tactic established. `Checked` covers every reachable state of a finite model.
+/// What a tactic established about one theorem.
 #[derive(Debug)]
 pub enum Verdict<S> {
     /// Every state reachable with the listed arguments holds; a model check, not a proof
@@ -328,9 +328,8 @@ impl<S: State> Spec<S> {
         self
     }
 
-    /// Names what the actions rely on, e.g. `svm.trusted()`; the report lists it with each
-    /// passing verdict, like Lean's `#print axioms`. Nothing enforces it: a spec that runs an
-    /// SVM without it reports only its tactic's trust.
+    /// Names what the actions rely on, e.g. `svm.trusted()`, listed with each passing verdict
+    /// like Lean's `#print axioms`; unenforced, so a forgotten one under-reports.
     pub fn trusting(mut self, what: impl Into<String>) -> Self {
         self.trusting.push(what.into());
         self
@@ -371,7 +370,7 @@ impl<S: State> Spec<S> {
                 (tactic.name(), tactic.check(self, theorem))
             }
             Some(reason) => (
-                "sorry",
+                "",
                 Verdict::Sorry {
                     reason: reason.clone(),
                 },
@@ -391,8 +390,18 @@ impl<S: State> Spec<S> {
                     || theorem.name.clone(),
                     |test| format!("{test}: {}", theorem.name),
                 );
-                let (tactic, verdict) = self.check(theorem);
-                verdict.report(&name, tactic, &trusts)
+                // A tactic that panics (e.g. `decide` on an `action_any`) is recorded under its name.
+                let checked =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check(theorem)));
+                match checked {
+                    Ok((tactic, verdict)) => verdict.report(&name, tactic, &trusts),
+                    Err(payload) => {
+                        let tactic = self.tactic.as_ref().map_or("", |tactic| tactic.name());
+                        let message = report::panic_message(&*payload);
+                        report::record("error", &name, tactic, message);
+                        std::panic::resume_unwind(payload);
+                    }
+                }
             })
             .collect();
         assert!(failures.is_empty(), "{}", failures.join("\n\n"));

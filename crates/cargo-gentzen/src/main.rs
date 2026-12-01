@@ -6,7 +6,6 @@ mod progress;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
-use std::time::Instant;
 
 use progress::{blue, bold, cyan, dim, elapsed, green, magenta, red, yellow};
 
@@ -30,21 +29,25 @@ const KANI_COVER: &str = "assume admits at least one input";
 const THEOREM_MARKER: &str = "__gentzen_theorem_";
 
 /// A gentzen theorem whose Kani proof never reached `forall(..).by(..)`.
-const NO_FORALL: &str = "bv_decide: no `forall(..).by(..)` ran in this proof";
+const NO_FORALL: &str = "no `forall(..).by(..)` ran in this proof";
 const KANI_INSTALL: &str = "cargo install --locked kani-verifier && cargo kani setup";
 /// Kani proof rows; like every passing row, they name what they trust.
-const KANI_PROOF: &str = "Kani proof; trusts Kani and CBMC";
-const BV_DECIDE_PROOF: &str = "bv_decide: all inputs (Kani); trusts Kani and CBMC";
+const KANI_PROOF: &str = "a hand-written Kani proof; trusts Kani and CBMC";
+const BV_DECIDE_PROOF: &str = "all inputs (Kani); trusts Kani and CBMC";
 
 /// One theorem's verdict. Statuses are the strings gentzen-core's `report.rs` records.
 #[derive(Debug)]
 struct Entry {
     status: String,
+    /// What reached the verdict: `decide`, `plausible`, `bv_decide`, `kani` for a hand-written
+    /// proof, or empty for `sorry` and errors outside a tactic.
+    tactic: String,
     detail: String,
     /// Recorded more than once (same test name in several binaries, or several `forall` in one test).
     ambiguous: bool,
 }
 
+/// Must match gentzen-core's `failing`, plus `vacuous`, which only Kani reports.
 fn failing(status: &str) -> bool {
     matches!(
         status,
@@ -63,9 +66,16 @@ fn rank(status: &str) -> u8 {
 }
 
 /// Keeps the weakest verdict when a name is recorded twice.
-fn merge(report: &mut BTreeMap<String, Entry>, name: &str, status: &str, detail: &str) {
+fn merge(
+    report: &mut BTreeMap<String, Entry>,
+    name: &str,
+    status: &str,
+    tactic: &str,
+    detail: &str,
+) {
     let entry = Entry {
         status: status.to_owned(),
+        tactic: tactic.to_owned(),
         detail: detail.to_owned(),
         ambiguous: false,
     };
@@ -76,7 +86,10 @@ fn merge(report: &mut BTreeMap<String, Entry>, name: &str, status: &str, detail:
         Some(existing) => {
             existing.ambiguous = true;
             if rank(status) >= rank(&existing.status) {
-                (existing.status, existing.detail) = (entry.status, entry.detail);
+                *existing = Entry {
+                    ambiguous: true,
+                    ..entry
+                };
             }
         }
     }
@@ -128,13 +141,6 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         [command] if command == "doctor" && by.is_none() => return doctor(),
-        // The old modes would otherwise read as filters and silently select nothing.
-        [old] if old == "test" || old == "prove" => {
-            eprintln!(
-                "`cargo gentzen {old}` is gone: use `--by decide,plausible` or `--by bv_decide`\n\n{USAGE}"
-            );
-            return ExitCode::FAILURE;
-        }
         [] | [_] => {}
         _ => {
             eprintln!("{USAGE}");
@@ -148,15 +154,14 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
     // A report name `package/module::fn` selects that package, then filters within it.
-    let asked = filter;
-    let filter = match filter.and_then(|filter| filter.split_once('/')) {
+    let within = match filter.and_then(|filter| filter.split_once('/')) {
         Some((package, rest)) => {
             packages.retain(|known| known == package);
             Some(rest).filter(|rest| !rest.is_empty())
         }
         None => filter,
     };
-    let Some(selected) = select(&packages, filter, by.as_ref()) else {
+    let Some(selected) = select(&packages, within, by.as_ref()) else {
         return ExitCode::FAILURE;
     };
     let tests: Vec<&str> = selected
@@ -165,15 +170,15 @@ fn main() -> ExitCode {
         .map(|(test, _)| test.as_str())
         .collect();
     // A `--by` or filter that selects nothing is a typo, not a pass.
-    if tests.is_empty() && (by.is_some() || asked.is_some()) {
+    if tests.is_empty() && (by.is_some() || filter.is_some()) {
         let by = by.map(|by| format!("--by {} ", Vec::from_iter(by).join(",")));
-        let what = format!("{}{}", by.unwrap_or_default(), asked.unwrap_or_default());
+        let what = format!("{}{}", by.unwrap_or_default(), filter.unwrap_or_default());
         println!("  {} no theorem matches `{}`", red("✗"), what.trim());
         return ExitCode::FAILURE;
     }
     let mut ok = run_tests(&packages, &tests, &mut report, &mut docs);
     // With no selection Kani runs every proof, hand-written ones too; else only the chosen theorems.
-    let harnesses = (by.is_some() || asked.is_some()).then(|| {
+    let harnesses = (by.is_some() || filter.is_some()).then(|| {
         let bv_decide = |names: &Vec<(String, String)>| {
             let names = names.iter().filter(|(_, tactic)| tactic == "bv_decide");
             names.map(|(test, _)| test.clone()).collect::<Vec<_>>()
@@ -272,9 +277,8 @@ fn theorem_packages() -> Option<Vec<String>> {
     )
 }
 
-/// Each package's `(test name, tactic)` of every `#[gentzen::theorem]` that `by` and `filter`
-/// select. libtest cannot select by attribute, so this lists the tests by name, per package
-/// because Kani rejects a harness name its package lacks.
+/// Each package's `(test name, tactic)` of the theorems `by` and `filter` select, listed per
+/// package by name: libtest cannot select by attribute, and Kani rejects foreign harness names.
 fn select(
     packages: &[String],
     filter: Option<&str>,
@@ -357,24 +361,31 @@ fn run_tests(
         }
     };
     for line in recorded.lines() {
-        let mut fields = line.splitn(3, '\t');
-        if let (Some(status), Some(name), Some(detail)) =
-            (fields.next(), fields.next(), fields.next())
+        // `status \t name \t tactic \t detail`, as gentzen-core's `write` records it.
+        let mut fields = line.splitn(4, '\t');
+        if let (Some(status), Some(name), Some(tactic), Some(detail)) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
         {
             if status == "doc" {
                 docs.insert(name.to_owned(), detail.to_owned());
                 continue;
             }
-            merge(report, name, status, detail);
+            merge(report, name, status, tactic, detail);
+        } else {
+            // Only a gentzen-core with another verdict format writes fewer fields.
+            println!(
+                "  {} unreadable verdicts: update gentzen and cargo-gentzen together",
+                red("✗")
+            );
+            return false;
         }
     }
     let _ = std::fs::remove_dir_all(&dir);
     output.status.success()
 }
 
-/// Runs `cargo kani --tests` once per package, so every result is named `package/module::fn`
-/// like the `cargo test` verdicts; a proof upgrades only an unambiguous `sampled` verdict.
-/// `harnesses` names each package's proofs to run; `None` runs every proof in every package.
+/// Runs `cargo kani --tests` per package, naming results `package/module::fn` like `cargo test`
+/// does; `harnesses` lists each package's proofs to run, `None` all of them.
 fn run_kani(
     packages: &[String],
     harnesses: Option<&BTreeMap<String, Vec<String>>>,
@@ -382,11 +393,7 @@ fn run_kani(
     report: &mut BTreeMap<String, Entry>,
     required: bool,
 ) -> bool {
-    let installed = Command::new("cargo")
-        .args(["kani", "--version"])
-        .output()
-        .is_ok_and(|out| out.status.success());
-    if !installed {
+    if kani_version().is_none() {
         let (mark, verb) = if required {
             (red("✗"), "cannot prove bv_decide theorems")
         } else {
@@ -437,28 +444,16 @@ fn run_kani_package(
             cmd.args(["--harness", harness]);
         }
     }
-    // Collects one harness's lines so the live verdict comes from the same `parse_kani` as the report.
-    let (mut block, mut started) = (String::new(), Instant::now());
+    // The spinner names the proof in progress; verdicts appear only in the report.
     let output = progress::run("building for Kani", &mut cmd, |line, ticker| {
+        let line = line.trim();
         if let Some(name) = line
-            .trim()
             .strip_prefix("Checking harness ")
             .and_then(|rest| rest.strip_suffix("..."))
         {
-            ticker.set(&format!("proving {name}"));
-            (block, started) = (String::new(), Instant::now());
-        }
-        block.push_str(line);
-        block.push('\n');
-        if line.trim().starts_with("VERIFICATION:- ") {
-            for (name, status, _) in parse_kani(&block) {
-                let mark = if status == "proved" { "✓" } else { "✗" };
-                let took = dim(&elapsed(started.elapsed()));
-                ticker.line(&format!(
-                    "  {} {shown_package}{name} {took}",
-                    by_status(status, mark)
-                ));
-            }
+            let shown = split_marked(name).map_or_else(|| name.to_owned(), |(_, shown)| shown);
+            ticker.set(&format!("proving {shown_package}{shown}"));
+        } else if line.starts_with("VERIFICATION:- ") {
             ticker.set("finishing Kani");
         }
     });
@@ -467,11 +462,11 @@ fn run_kani_package(
     };
     let (stdout, stderr) = (&output.stdout, &output.stderr);
     let results = parse_kani(stdout);
-    for (name, status, detail) in &results {
-        merge_kani(report, &format!("{package}/{name}"), status, detail);
+    for (name, tactic, status, detail) in &results {
+        merge_kani(report, &format!("{package}/{name}"), status, tactic, detail);
     }
     // A non-zero exit is explained only by a harness that failed; anything else is a tool error.
-    if !output.status.success() && !results.iter().any(|(_, status, _)| failing(status)) {
+    if !output.status.success() && !results.iter().any(|(_, _, status, _)| failing(status)) {
         println!(
             "  {} cargo kani failed for {package} {}",
             red("✗"),
@@ -492,14 +487,21 @@ fn run_kani_package(
 }
 
 /// Kani's proof replaces `cargo test`'s sample of the same theorem, and nothing else.
-fn merge_kani(report: &mut BTreeMap<String, Entry>, name: &str, status: &str, detail: &str) {
+fn merge_kani(
+    report: &mut BTreeMap<String, Entry>,
+    name: &str,
+    status: &str,
+    tactic: &str,
+    detail: &str,
+) {
     match report.get_mut(name) {
         Some(existing) if status == "proved" => {
             if !existing.ambiguous && existing.status == "sampled" {
-                (existing.status, existing.detail) = (status.to_owned(), detail.to_owned());
+                (existing.status, existing.tactic, existing.detail) =
+                    (status.to_owned(), tactic.to_owned(), detail.to_owned());
             }
         }
-        _ => merge(report, name, status, detail),
+        _ => merge(report, name, status, tactic, detail),
     }
 }
 
@@ -515,8 +517,8 @@ fn split_marked(name: &str) -> Option<(&str, String)> {
     Some((tactic, shown))
 }
 
-/// Reads Kani's per-harness results as `(harness, status, detail)`.
-fn parse_kani(text: &str) -> Vec<(String, &'static str, &'static str)> {
+/// Reads Kani's per-harness results as `(harness, tactic, status, detail)`.
+fn parse_kani(text: &str) -> Vec<(String, String, &'static str, &'static str)> {
     let mut results = Vec::new();
     let (mut harness, mut status, mut vacuous, mut real_failure, mut covered) =
         (None, "", false, false, false);
@@ -541,59 +543,62 @@ fn parse_kani(text: &str) -> Vec<(String, &'static str, &'static str)> {
             let Some(harness) = harness.take() else {
                 continue;
             };
-            let theorem = split_marked(harness).is_some();
+            let marked = split_marked(harness);
+            let theorem = marked.is_some();
             let verdict = match (result.starts_with("SUCCESSFUL"), vacuous, real_failure) {
                 // Every theorem's `forall(..).by(..)` runs the cover; a hand-written proof has none.
                 (true, _, _) if !covered && theorem => ("error", NO_FORALL),
                 (true, _, _) if !covered => ("proved", KANI_PROOF),
                 (true, false, _) => ("proved", BV_DECIDE_PROOF),
-                (true, true, _) => ("vacuous", "bv_decide: `assume` excludes every input"),
+                (true, true, _) => ("vacuous", "`assume` excludes every input"),
                 (false, _, true) => (
                     "refuted",
-                    "bv_decide: rerun `cargo kani --tests --harness <name> -Z concrete-playback --concrete-playback=print` for the input",
+                    "rerun `cargo kani --tests --harness <name> -Z concrete-playback --concrete-playback=print` for the input",
                 ),
                 (false, _, false) => (
                     "inconclusive",
-                    "bv_decide: Kani hit loop unwinding or an unsupported construct",
+                    "Kani hit loop unwinding or an unsupported construct",
                 ),
             };
-            // Hand-written Kani proofs keep their own name.
-            let shown =
-                split_marked(harness).map_or_else(|| harness.to_owned(), |(_, shown)| shown);
-            results.push((shown, verdict.0, verdict.1));
+            // Hand-written Kani proofs keep their own name, under the tactic `kani`.
+            let (tactic, shown) = marked.unwrap_or(("kani", harness.to_owned()));
+            results.push((shown, tactic.to_owned(), verdict.0, verdict.1));
         } else if line.starts_with("CBMC timed out")
             || line.starts_with("CBMC appears to have run out of memory")
         {
             // Kani prints these after the FAILED line of the harness that ran out of time or memory.
             let detail = if line.contains("memory") {
-                "bv_decide: Kani ran out of memory; simplify the claim"
+                "Kani ran out of memory; simplify the claim"
             } else {
-                "bv_decide: timed out; raise `--timeout` or simplify the claim"
+                "Kani timed out; raise `--timeout` or simplify the claim"
             };
             if let Some(last) = results.last_mut() {
-                (last.1, last.2) = ("inconclusive", detail);
+                (last.2, last.3) = ("inconclusive", detail);
             }
         }
     }
     results
 }
 
+/// The first line of `cargo kani --version`, or `None` if Kani is not installed.
+fn kani_version() -> Option<String> {
+    let out = Command::new("cargo")
+        .args(["kani", "--version"])
+        .output()
+        .ok()?;
+    let version = String::from_utf8_lossy(&out.stdout);
+    out.status
+        .success()
+        .then(|| version.lines().next().unwrap_or("kani").to_owned())
+}
+
 fn doctor() -> ExitCode {
-    let kani = Command::new("cargo").args(["kani", "--version"]).output();
-    let kani_ok = kani.as_ref().is_ok_and(|out| out.status.success());
+    let kani = kani_version();
     match &kani {
-        Ok(out) if kani_ok => {
-            println!(
-                "  {} {}",
-                green("✓"),
-                String::from_utf8_lossy(&out.stdout)
-                    .lines()
-                    .next()
-                    .unwrap_or("kani")
-            )
-        }
-        _ => println!("  {} Kani missing: {KANI_INSTALL}", red("✗")),
+        Some(version) => println!("  {} {version}", green("✓")),
+        None => println!("  {} Kani missing: {KANI_INSTALL}", red("✗")),
     }
+    let kani_ok = kani.is_some();
     let blocking = std::env::current_dir()
         .ok()
         .and_then(|cwd| build_std_config(&cwd));
@@ -686,10 +691,14 @@ fn print_row(property: Option<&str>, entry: &Entry) {
         ""
     };
     let status = by_status(&entry.status, &format!("{symbol} {:<12}", entry.status));
+    let tactic = bold(&format!("{:<10}", entry.tactic));
     let detail = format!("{}{note}", entry.detail);
     match property {
-        Some(property) => println!("    {status} {property}  {}", dim(&format!("({detail})"))),
-        None => println!("    {status} {}", dim(&detail)),
+        Some(property) => println!(
+            "    {status} {tactic} {property}  {}",
+            dim(&format!("({detail})"))
+        ),
+        None => println!("    {status} {tactic} {}", dim(&detail)),
     }
 }
 
@@ -722,30 +731,30 @@ mod tests {
         let results = parse_kani(out);
         let statuses: Vec<_> = results
             .iter()
-            .map(|(name, status, _)| (name.as_str(), *status))
+            .map(|(name, tactic, status, _)| (name.as_str(), tactic.as_str(), *status))
             .collect();
         let expected = [
-            ("proved_one", "proved"),
-            ("vacuous_one", "vacuous"),
-            ("empty_one", "error"),
-            ("hand_written", "proved"),
-            ("broken_one", "refuted"),
-            ("unwound_one", "inconclusive"),
-            ("slow_one", "inconclusive"),
+            ("proved_one", "bv_decide", "proved"),
+            ("vacuous_one", "kani", "vacuous"),
+            ("empty_one", "bv_decide", "error"),
+            ("hand_written", "kani", "proved"),
+            ("broken_one", "kani", "refuted"),
+            ("unwound_one", "kani", "inconclusive"),
+            ("slow_one", "kani", "inconclusive"),
         ];
         assert_eq!(statuses, expected);
-        assert!(results[6].2.contains("timed out"));
+        assert!(results[6].3.contains("timed out"));
     }
 
     #[test]
     fn kani_upgrades_only_an_unambiguous_sample() {
         let mut report = BTreeMap::new();
-        merge(&mut report, "sampled", "sampled", "");
-        merge(&mut report, "twice", "sampled", "");
-        merge(&mut report, "twice", "sampled", "");
-        merge(&mut report, "refuted", "refuted", "");
+        merge(&mut report, "sampled", "sampled", "", "");
+        merge(&mut report, "twice", "sampled", "", "");
+        merge(&mut report, "twice", "sampled", "", "");
+        merge(&mut report, "refuted", "refuted", "", "");
         for name in ["sampled", "twice", "refuted"] {
-            merge_kani(&mut report, name, "proved", "kani");
+            merge_kani(&mut report, name, "proved", "bv_decide", "kani");
         }
         // A finite-model check never becomes a proof, whichever row arrives first.
         for (name, order) in [
@@ -753,7 +762,7 @@ mod tests {
             ("proved first", ["proved", "checked"]),
         ] {
             for status in order {
-                merge(&mut report, name, status, "");
+                merge(&mut report, name, status, "", "");
             }
         }
         let statuses: Vec<_> = report
