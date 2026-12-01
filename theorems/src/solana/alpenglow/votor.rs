@@ -11,7 +11,7 @@ pub fn meets_threshold(stake: u64, bp: u64, total: u64) -> bool {
 }
 
 /// `u32` stake keeps the sum of a network's stakes in `u64`.
-#[derive(Clone, Copy, Debug, gentzen::Arbitrary)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, gentzen::Arbitrary)]
 pub struct Node {
     pub stake: u32,
     pub byzantine: bool,
@@ -31,7 +31,7 @@ impl Block {
 
 /// A node and, per candidate block, whether it notar-voted for it in one slot.
 /// An array, not a set: the random generator discards sets that collapse duplicates.
-#[derive(Clone, Copy, Debug, gentzen::Arbitrary)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, gentzen::Arbitrary)]
 pub struct NodeVotes {
     pub node: Node,
     pub notar: [bool; Block::ALL.len()],

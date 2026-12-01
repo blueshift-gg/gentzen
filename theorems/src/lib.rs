@@ -1,9 +1,17 @@
-//! Small programs below, `#[gentzen::theorem]`s about them in `common` and `solana`; run
-//! `cargo gentzen`.
+//! Small programs below, and `#[gentzen::theorem]`s about them: payments, a vault, classic
+//! concurrency and distributed protocols, and `solana`; run `cargo gentzen`.
 //! Regression tests of each tactic's own verdicts live in that tactic's crate.
 
 #[cfg(test)]
-mod common;
+mod payments;
+#[cfg(test)]
+mod peterson;
+#[cfg(test)]
+mod token_bucket;
+#[cfg(test)]
+mod two_phase_commit;
+#[cfg(test)]
+mod vault;
 // Kani cannot build the SVM, and none of these is a `bv_decide` theorem.
 #[cfg(all(test, not(kani)))]
 mod solana;

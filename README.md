@@ -4,12 +4,12 @@
 
 ```text
 gentzen report
-  common::transfer_conserves — A transfer moves value between two balances without creating or destroying any.
+  payments::transfer_conserves — A transfer moves value between two balances without creating or destroying any.
     ✓ proved       bv_decide  all inputs (Kani); trusts Kani and CBMC
   solana::svm::pinocchio_vault::only_the_owner_withdraws — Only alice's signed withdrawal takes from her vault, and no order of calls mints or burns.
     ✓ checked      decide     bob never gains  (all 176 states of a finite model (the listed arguments); trusts the decide search, the mollusk SVM, pinocchio_vault.so)
     ✓ proved       decide     alice can withdraw  (reached in 2 steps: alice deposits(1) → alice withdraws(1); trusts …)
-  common::fee_is_monotonic — A larger amount never pays a smaller fee.
+  payments::fee_is_monotonic — A larger amount never pays a smaller fee.
     ~ sampled      plausible  391 runs; trusts bolero's generators
 ```
 
