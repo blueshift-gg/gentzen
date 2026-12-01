@@ -184,7 +184,10 @@ fn settings(attr: TokenStream) -> Result<Settings, &'static str> {
                 // `runs = 5, seed 3`: a comma then a bare word is a setting missing its `=`.
                 let missing_eq = value.windows(2).enumerate().any(|(at, pair)| match pair {
                     [TokenTree::Punct(comma), TokenTree::Ident(_)] if comma.as_char() == ',' => {
-                        matches!(value.get(at + 2), None | Some(TokenTree::Literal(_) | TokenTree::Ident(_)))
+                        matches!(
+                            value.get(at + 2),
+                            None | Some(TokenTree::Literal(_) | TokenTree::Ident(_))
+                        )
                     }
                     _ => false,
                 });

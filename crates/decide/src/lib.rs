@@ -12,7 +12,10 @@ pub struct Decide {
 
 /// Searches until every reachable state is checked; gives up after 1M states.
 pub fn decide() -> Decide {
-    Decide { depth: None, max_states: 1_000_000 }
+    Decide {
+        depth: None,
+        max_states: 1_000_000,
+    }
 }
 
 impl Decide {
@@ -35,7 +38,8 @@ impl<S: State> Tactic<S> for Decide {
 
     fn check(&self, spec: &Spec<S>, theorem: &Theorem<S>) -> Verdict<S> {
         // Each state maps to its BFS parent, so the first violation found has the shortest trace.
-        let mut parents: HashMap<S, Option<(S, String)>> = HashMap::from([(spec.init().clone(), None)]);
+        let mut parents: HashMap<S, Option<(S, String)>> =
+            HashMap::from([(spec.init().clone(), None)]);
         let mut frontier = vec![spec.init().clone()];
         let mut successors = Vec::new();
         let mut depth = 0;
@@ -43,7 +47,9 @@ impl<S: State> Tactic<S> for Decide {
             let mut next = Vec::new();
             for state in &frontier {
                 if !theorem.holds(state) {
-                    return Verdict::Refuted { trace: trace(&parents, state) };
+                    return Verdict::Refuted {
+                        trace: trace(&parents, state),
+                    };
                 }
                 spec.successors(state, &mut successors);
                 for (label, succ) in successors.drain(..) {
@@ -58,7 +64,10 @@ impl<S: State> Tactic<S> for Decide {
                 return Verdict::Proved { states: checked };
             }
             if self.depth == Some(depth) {
-                return Verdict::Bounded { states: checked, depth };
+                return Verdict::Bounded {
+                    states: checked,
+                    depth,
+                };
             }
             if parents.len() > self.max_states {
                 return Verdict::Inconclusive { states: checked };

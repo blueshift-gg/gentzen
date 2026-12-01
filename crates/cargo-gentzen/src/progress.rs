@@ -18,7 +18,11 @@ pub fn live() -> bool {
 }
 
 fn paint(code: &str, text: &str) -> String {
-    if live() { format!("\x1b[{code}m{text}\x1b[0m") } else { text.to_owned() }
+    if live() {
+        format!("\x1b[{code}m{text}\x1b[0m")
+    } else {
+        text.to_owned()
+    }
 }
 
 pub fn green(text: &str) -> String {
@@ -42,7 +46,11 @@ pub fn bold(text: &str) -> String {
 
 pub fn elapsed(duration: Duration) -> String {
     let secs = duration.as_secs();
-    if secs >= 60 { format!("{}m {:02}s", secs / 60, secs % 60) } else { format!("{:.1}s", duration.as_secs_f64()) }
+    if secs >= 60 {
+        format!("{}m {:02}s", secs / 60, secs % 60)
+    } else {
+        format!("{:.1}s", duration.as_secs_f64())
+    }
 }
 
 struct State {
@@ -62,26 +70,42 @@ const MAX_LABEL: usize = 60;
 
 impl Ticker {
     pub fn start(label: &str) -> Self {
-        let state = Arc::new(Mutex::new(State { label: label.to_owned(), since: Instant::now(), done: false }));
+        let state = Arc::new(Mutex::new(State {
+            label: label.to_owned(),
+            since: Instant::now(),
+            done: false,
+        }));
         if !live() {
             println!("  {label}…");
-            return Self { state, thread: None };
+            return Self {
+                state,
+                thread: None,
+            };
         }
         let shared = Arc::clone(&state);
         let thread = std::thread::spawn(move || {
             for frame in FRAMES.iter().cycle() {
                 std::thread::sleep(Duration::from_millis(100));
-                let state = shared.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                let state = shared
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
                 if state.done {
                     break;
                 }
                 // A line wider than the terminal wraps and `\x1b[2K` would leave stale rows behind.
                 let label: String = state.label.chars().take(MAX_LABEL).collect();
-                print!("\r\x1b[2K  {} {label} {}", cyan(frame), dim(&elapsed(state.since.elapsed())));
+                print!(
+                    "\r\x1b[2K  {} {label} {}",
+                    cyan(frame),
+                    dim(&elapsed(state.since.elapsed()))
+                );
                 let _ = std::io::stdout().flush();
             }
         });
-        Self { state, thread: Some(thread) }
+        Self {
+            state,
+            thread: Some(thread),
+        }
     }
 
     /// Switches the spinner to a new task and restarts its timer (silent when not live).
@@ -100,7 +124,9 @@ impl Ticker {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }
 
@@ -167,7 +193,15 @@ pub fn run(label: &str, cmd: &mut Command, mut on_line: impl FnMut(&str, &Ticker
             }
         }
     }
-    let status = child.wait().inspect_err(|err| eprintln!("cannot wait for {label}: {err}")).ok()?;
+    let status = child
+        .wait()
+        .inspect_err(|err| eprintln!("cannot wait for {label}: {err}"))
+        .ok()?;
     drop(ticker);
-    Some(Run { status, stdout, stderr: stderr.join().unwrap_or_default(), took: started.elapsed() })
+    Some(Run {
+        status,
+        stdout,
+        stderr: stderr.join().unwrap_or_default(),
+        took: started.elapsed(),
+    })
 }

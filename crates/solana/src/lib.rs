@@ -19,7 +19,10 @@ pub struct Accounts(pub Vec<(Pubkey, Account)>);
 /// A fixed address that carries `name`, so traces print `alice: 9` instead of base58,
 /// and the same theorem gets the same addresses on every run.
 pub fn address(name: &str) -> Pubkey {
-    assert!(matches!(name.len(), 1..=32) && name.bytes().all(|b| b.is_ascii_graphic()), "address name `{name}`: 1-32 visible ASCII characters");
+    assert!(
+        matches!(name.len(), 1..=32) && name.bytes().all(|b| b.is_ascii_graphic()),
+        "address name `{name}`: 1-32 visible ASCII characters"
+    );
     let mut bytes = [0; 32];
     bytes[..name.len()].copy_from_slice(name.as_bytes());
     Pubkey::new_from_array(bytes)
@@ -32,7 +35,9 @@ fn label(key: &Pubkey) -> String {
     match bytes.split_at(len) {
         (_, rest) if rest.iter().any(|b| *b != 0) => key.to_string(),
         ([], _) => "system".to_owned(),
-        (name, _) if name.iter().all(u8::is_ascii_graphic) => String::from_utf8_lossy(name).into_owned(),
+        (name, _) if name.iter().all(u8::is_ascii_graphic) => {
+            String::from_utf8_lossy(name).into_owned()
+        }
         _ => key.to_string(),
     }
 }

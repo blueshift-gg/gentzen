@@ -8,10 +8,13 @@ use solana_system_interface::{instruction::transfer, program::ID as SYSTEM};
 fn system_transfers_on_the_svm() {
     let (alice, bob) = (Pubkey::new_unique(), Pubkey::new_unique());
     let svm = Svm::default();
-    let spec = Spec::new(Accounts(vec![
-        (alice, Account::new(10, 0, &SYSTEM)),
-        (bob, Account::new(0, 0, &SYSTEM)),
-    ]), decide())
+    let spec = Spec::new(
+        Accounts(vec![
+            (alice, Account::new(10, 0, &SYSTEM)),
+            (bob, Account::new(0, 0, &SYSTEM)),
+        ]),
+        decide(),
+    )
     .action(
         "alice pays",
         [5, 7],

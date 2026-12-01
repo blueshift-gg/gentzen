@@ -38,16 +38,29 @@ pub trait Tactic<S> {
 /// What a tactic established. Only `Proved` covers every reachable state.
 #[derive(Debug)]
 pub enum Verdict<S> {
-    Proved { states: usize },
+    Proved {
+        states: usize,
+    },
     /// Every state within `depth` actions holds; the user accepted this bound explicitly.
-    Bounded { states: usize, depth: usize },
+    Bounded {
+        states: usize,
+        depth: usize,
+    },
     /// Random inputs found no counterexample; evidence, not proof.
-    Sampled { runs: usize },
+    Sampled {
+        runs: usize,
+    },
     /// The search ran out of budget before covering every state.
-    Inconclusive { states: usize },
+    Inconclusive {
+        states: usize,
+    },
     /// Shortest known path from `init` to a state that breaks the theorem.
-    Refuted { trace: Vec<(String, S)> },
-    Sorry { reason: String },
+    Refuted {
+        trace: Vec<(String, S)>,
+    },
+    Sorry {
+        reason: String,
+    },
 }
 
 enum Proof<S> {
@@ -70,7 +83,9 @@ impl<S> Theorem<S> {
 
 impl<S> Debug for Theorem<S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Theorem").field("name", &self.name).finish_non_exhaustive()
+        f.debug_struct("Theorem")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
     }
 }
 
@@ -94,7 +109,12 @@ impl<S: Debug> Debug for Spec<S> {
 
 impl<S: State> Spec<S> {
     pub fn new(init: S, default_tactic: impl Tactic<S> + 'static) -> Self {
-        Self { init, actions: Vec::new(), theorems: Vec::new(), default_tactic: Box::new(default_tactic) }
+        Self {
+            init,
+            actions: Vec::new(),
+            theorems: Vec::new(),
+            default_tactic: Box::new(default_tactic),
+        }
     }
 
     pub fn init(&self) -> &S {
@@ -134,7 +154,11 @@ impl<S: State> Spec<S> {
 
     /// States a property that must hold in every reachable state.
     pub fn theorem(mut self, name: &str, holds: impl Fn(&S) -> bool + 'static) -> Self {
-        self.theorems.push(Theorem { name: name.to_owned(), holds: Box::new(holds), proof: Proof::Default });
+        self.theorems.push(Theorem {
+            name: name.to_owned(),
+            holds: Box::new(holds),
+            proof: Proof::Default,
+        });
         self
     }
 
@@ -149,7 +173,10 @@ impl<S: State> Spec<S> {
     }
 
     fn prove_last(mut self, proof: Proof<S>) -> Self {
-        let theorem = self.theorems.last_mut().expect("`.by()` / `.sorry()` must follow `.theorem()`");
+        let theorem = self
+            .theorems
+            .last_mut()
+            .expect("`.by()` / `.sorry()` must follow `.theorem()`");
         theorem.proof = proof;
         self
     }
@@ -158,17 +185,23 @@ impl<S: State> Spec<S> {
     pub fn verify(&self) -> Vec<(&str, Verdict<S>)> {
         self.theorems
             .iter()
-            .map(|theorem| {
-                (theorem.name.as_str(), self.check(theorem).1)
-            })
+            .map(|theorem| (theorem.name.as_str(), self.check(theorem).1))
             .collect()
     }
 
     fn check(&self, theorem: &Theorem<S>) -> (&'static str, Verdict<S>) {
         match &theorem.proof {
-            Proof::Default => (self.default_tactic.name(), self.default_tactic.check(self, theorem)),
+            Proof::Default => (
+                self.default_tactic.name(),
+                self.default_tactic.check(self, theorem),
+            ),
             Proof::By(tactic) => (tactic.name(), tactic.check(self, theorem)),
-            Proof::Sorry(reason) => ("sorry", Verdict::Sorry { reason: reason.clone() }),
+            Proof::Sorry(reason) => (
+                "sorry",
+                Verdict::Sorry {
+                    reason: reason.clone(),
+                },
+            ),
         }
     }
 
@@ -179,7 +212,10 @@ impl<S: State> Spec<S> {
             .theorems
             .iter()
             .filter_map(|theorem| {
-                let name = test.as_ref().map_or_else(|| theorem.name.clone(), |test| format!("{test}: {}", theorem.name));
+                let name = test.as_ref().map_or_else(
+                    || theorem.name.clone(),
+                    |test| format!("{test}: {}", theorem.name),
+                );
                 let (tactic, verdict) = self.check(theorem);
                 verdict.report(&name, tactic)
             })

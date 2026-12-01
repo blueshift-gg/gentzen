@@ -8,7 +8,10 @@ use crate::Verdict;
 
 /// A type tactics can generate: randomly (bolero) and, under `cargo kani`, symbolically.
 #[cfg(not(kani))]
-pub trait Arbitrary: bolero_generator::TypeGenerator + Clone + Debug + RefUnwindSafe + 'static {}
+pub trait Arbitrary:
+    bolero_generator::TypeGenerator + Clone + Debug + RefUnwindSafe + 'static
+{
+}
 #[cfg(not(kani))]
 impl<T: bolero_generator::TypeGenerator + Clone + Debug + RefUnwindSafe + 'static> Arbitrary for T {}
 #[cfg(kani)]
@@ -17,8 +20,8 @@ pub trait Arbitrary:
 {
 }
 #[cfg(kani)]
-impl<T: bolero_generator::TypeGenerator + kani::Arbitrary + Clone + Debug + RefUnwindSafe + 'static> Arbitrary
-    for T
+impl<T: bolero_generator::TypeGenerator + kani::Arbitrary + Clone + Debug + RefUnwindSafe + 'static>
+    Arbitrary for T
 {
 }
 
@@ -99,7 +102,10 @@ pub struct Forall<A, C> {
 
 /// States a theorem over every value of the claim's arguments.
 pub fn forall<A: Arbitrary, C: Claim<A>>(claim: C) -> Forall<A, C> {
-    Forall { claim, args: PhantomData }
+    Forall {
+        claim,
+        args: PhantomData,
+    }
 }
 
 impl<A: Arbitrary, C: Claim<A>> Forall<A, C> {
@@ -114,9 +120,12 @@ impl<A: Arbitrary, C: Claim<A>> Forall<A, C> {
         }
         #[cfg(not(kani))]
         {
-            let name = crate::report::test_name().unwrap_or_else(|| std::any::type_name::<C>().to_owned());
+            let name =
+                crate::report::test_name().unwrap_or_else(|| std::any::type_name::<C>().to_owned());
             // Function tactics panic on refutation; record it before the panic fails the test.
-            let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tactic.check(&self.claim)));
+            let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                tactic.check(&self.claim)
+            }));
             match checked {
                 Ok(verdict) => {
                     if let Some(failure) = verdict.report(&name, tactic.name()) {
@@ -126,7 +135,11 @@ impl<A: Arbitrary, C: Claim<A>> Forall<A, C> {
                 Err(payload) => {
                     let message = crate::report::panic_message(&*payload);
                     // Only a tactic's refutation message is a counterexample; other panics are errors.
-                    let status = if message.contains("theorem refuted") { "refuted" } else { "error" };
+                    let status = if message.contains("theorem refuted") {
+                        "refuted"
+                    } else {
+                        "error"
+                    };
                     crate::report::record(status, &name, &format!("{}: {message}", tactic.name()));
                     std::panic::resume_unwind(payload);
                 }

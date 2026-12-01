@@ -44,12 +44,23 @@ fn verdicts_are_honest() {
         .sorry("fees not modelled yet");
 
     let verdicts = spec.verify();
-    assert!(matches!(verdicts[0], ("no overdraft", Verdict::Proved { .. })), "{verdicts:?}");
-    assert!(matches!(verdicts[1].1, Verdict::Bounded { depth: 2, .. }), "{verdicts:?}");
-    let Verdict::Refuted { trace } = &verdicts[2].1 else { panic!("{verdicts:?}") };
+    assert!(
+        matches!(verdicts[0], ("no overdraft", Verdict::Proved { .. })),
+        "{verdicts:?}"
+    );
+    assert!(
+        matches!(verdicts[1].1, Verdict::Bounded { depth: 2, .. }),
+        "{verdicts:?}"
+    );
+    let Verdict::Refuted { trace } = &verdicts[2].1 else {
+        panic!("{verdicts:?}")
+    };
     let labels: Vec<_> = trace.iter().map(|(label, _)| label.as_str()).collect();
     assert_eq!(labels, ["init", "deposit(5)", "deposit(5)"]);
-    assert!(matches!(verdicts[3].1, Verdict::Sorry { .. }), "{verdicts:?}");
+    assert!(
+        matches!(verdicts[3].1, Verdict::Sorry { .. }),
+        "{verdicts:?}"
+    );
 }
 
 #[test]
@@ -59,5 +70,8 @@ fn exhausted_budget_is_inconclusive() {
         .theorem("anything", |_| true)
         .by(decide().max_states(10));
     let verdicts = spec.verify();
-    assert!(matches!(verdicts[0].1, Verdict::Inconclusive { .. }), "{verdicts:?}");
+    assert!(
+        matches!(verdicts[0].1, Verdict::Inconclusive { .. }),
+        "{verdicts:?}"
+    );
 }

@@ -11,7 +11,12 @@ use crate::Verdict;
 /// The running theorem's name, else the test's: libtest names its thread after the test.
 pub(crate) fn test_name() -> Option<String> {
     let theorem = THEOREM.with(|theorem| theorem.borrow().clone());
-    theorem.or_else(|| std::thread::current().name().filter(|name| *name != "main").map(str::to_owned))
+    theorem.or_else(|| {
+        std::thread::current()
+            .name()
+            .filter(|name| *name != "main")
+            .map(str::to_owned)
+    })
 }
 
 thread_local! {
@@ -25,7 +30,12 @@ thread_local! {
 /// Runs a `#[gentzen::theorem]` body: checking nothing, or panicking without a recorded
 /// failure, records an `error` so the report never shows a broken theorem as passing.
 #[doc(hidden)]
-pub fn run_theorem<R: Conclusion>(package: &str, path: &str, doc: &str, body: impl FnOnce() -> R) -> R {
+pub fn run_theorem<R: Conclusion>(
+    package: &str,
+    path: &str,
+    doc: &str,
+    body: impl FnOnce() -> R,
+) -> R {
     // Kani proofs record nothing; the guard is for `cargo test` runs.
     #[cfg(kani)]
     {
@@ -36,16 +46,24 @@ pub fn run_theorem<R: Conclusion>(package: &str, path: &str, doc: &str, body: im
     {
         // `path` is `module_path!()::fn`; the crate segment is replaced by the package, which
         // keeps names unique across packages and matches `cargo gentzen`'s Kani names.
-        let name = format!("{package}/{}", path.split_once("::").map_or(path, |(_, rest)| rest));
+        let name = format!(
+            "{package}/{}",
+            path.split_once("::").map_or(path, |(_, rest)| rest)
+        );
         // The first paragraph of the doc comment, as one line.
-        let lines = doc.lines().map(str::trim).skip_while(|line| line.is_empty());
+        let lines = doc
+            .lines()
+            .map(str::trim)
+            .skip_while(|line| line.is_empty());
         let summary: Vec<&str> = lines.take_while(|line| !line.is_empty()).collect();
         if !summary.is_empty() {
             write("doc", &name, &summary.join(" "));
         }
         // `cargo gentzen prove` only wants descriptions; Kani does the checking.
         // Both variables, so a stray `GENTZEN_DESCRIBE` cannot make `cargo test` skip theorems.
-        if std::env::var_os("GENTZEN_DESCRIBE").is_some_and(|v| v == "1") && std::env::var_os("GENTZEN_REPORT").is_some() {
+        if std::env::var_os("GENTZEN_DESCRIBE").is_some_and(|v| v == "1")
+            && std::env::var_os("GENTZEN_REPORT").is_some()
+        {
             return R::skipped();
         }
         THEOREM.with(|theorem| theorem.replace(Some(name.clone())));
@@ -99,7 +117,9 @@ pub(crate) fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
         return "`assume` failed outside a `forall` claim";
     }
     let message = payload.downcast_ref::<String>().map(String::as_str);
-    message.or_else(|| payload.downcast_ref::<&str>().copied()).unwrap_or("panicked")
+    message
+        .or_else(|| payload.downcast_ref::<&str>().copied())
+        .unwrap_or("panicked")
 }
 
 /// Appends `status \t name \t detail` to `$GENTZEN_REPORT/verdicts.tsv`.
@@ -111,14 +131,23 @@ pub(crate) fn record(status: &str, name: &str, detail: &str) {
 
 /// One `kind \t name \t text` line; `doc` lines carry a theorem's description, not a verdict.
 fn write(status: &str, name: &str, detail: &str) {
-    let Some(dir) = std::env::var_os("GENTZEN_REPORT") else { return };
+    let Some(dir) = std::env::var_os("GENTZEN_REPORT") else {
+        return;
+    };
     let clean = |s: &str| s.replace(['\t', '\n'], " ");
     let line = format!("{status}\t{}\t{}\n", clean(name), clean(detail));
     // A single append-mode write per line keeps parallel test threads from interleaving.
     let path = Path::new(&dir).join("verdicts.tsv");
-    let written = OpenOptions::new().create(true).append(true).open(&path).and_then(|mut f| f.write_all(line.as_bytes()));
+    let written = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .and_then(|mut f| f.write_all(line.as_bytes()));
     if let Err(err) = written {
-        eprintln!("gentzen: cannot record verdict in {}: {err}", path.display());
+        eprintln!(
+            "gentzen: cannot record verdict in {}: {err}",
+            path.display()
+        );
     }
 }
 
@@ -127,13 +156,19 @@ impl<S: Debug> Verdict<S> {
     pub(crate) fn report(&self, name: &str, tactic: &str) -> Option<String> {
         let (symbol, status, detail) = match self {
             Verdict::Proved { states } => ("✓", "proved", format!("{tactic}: all {states} cases")),
-            Verdict::Bounded { states, depth } => ("~", "bounded", format!("{tactic}: {states} states, depth ≤ {depth}")),
+            Verdict::Bounded { states, depth } => (
+                "~",
+                "bounded",
+                format!("{tactic}: {states} states, depth ≤ {depth}"),
+            ),
             Verdict::Sampled { runs } => ("~", "sampled", format!("{tactic}: {runs} runs")),
             Verdict::Sorry { reason } => ("?", "sorry", reason.clone()),
             Verdict::Inconclusive { states } => (
                 "✗",
                 "inconclusive",
-                format!("{tactic}: gave up after {states} states; raise the budget or accept a bound with `.depth(n)`"),
+                format!(
+                    "{tactic}: gave up after {states} states; raise the budget or accept a bound with `.depth(n)`"
+                ),
             ),
             Verdict::Refuted { trace } => {
                 let steps: Vec<_> = trace
