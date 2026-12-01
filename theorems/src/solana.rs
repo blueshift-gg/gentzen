@@ -1,5 +1,7 @@
 //! Solana runtime rules as theorems: instructions run on a real SVM, `decide` tries every order.
 
+mod alpenglow;
+
 use gentzen::check;
 use gentzen_solana::{Account, Accounts, Svm, address};
 use solana_system_interface::{instruction as system, program::ID as SYSTEM};

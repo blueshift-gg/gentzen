@@ -12,6 +12,7 @@ gentzen = { path = "../crates/gentzen" }
 
 # Kani compiles every dependency and cannot build the SVM; theorems without `by = bv_decide` are not built under Kani.
 [target.'cfg(not(kani))'.dev-dependencies]
+bolero-generator.workspace = true                                                                  # derives random Alpenglow `NodeVotes`
 gentzen-solana = { path = "../crates/solana" }
 solana-system-interface = { version = "3.2", features = ["bincode"] }
 

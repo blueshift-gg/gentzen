@@ -1186,6 +1186,7 @@ dependencies = [
 name = "gentzen-theorems"
 version = "0.1.0"
 dependencies = [
+ "bolero-generator",
  "gentzen",
  "gentzen-solana",
  "solana-system-interface",
