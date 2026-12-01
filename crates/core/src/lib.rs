@@ -5,9 +5,33 @@ mod report;
 
 use std::fmt::{self, Debug};
 use std::hash::Hash;
+use std::rc::Rc;
 
 pub use forall::{Arbitrary, Claim, FnTactic, Forall, Outcome, Rejected, assume, forall};
-pub use report::{Conclusion, run_theorem};
+pub use report::run_theorem;
+
+/// What `#[derive(gentzen::Arbitrary)]` expands to, so consumers depend on gentzen alone.
+#[doc(hidden)]
+pub mod __private {
+    pub use bolero_generator::{Driver, TypeGenerator};
+    #[cfg(kani)]
+    pub use kani;
+
+    /// Keeps its input only under Kani; the `cfg` is checked here, not in the consumer's crate.
+    #[cfg(kani)]
+    #[macro_export]
+    #[doc(hidden)]
+    macro_rules! __if_kani {
+        ($($item:tt)*) => { $($item)* };
+    }
+    #[cfg(not(kani))]
+    #[macro_export]
+    #[doc(hidden)]
+    macro_rules! __if_kani {
+        ($($item:tt)*) => {};
+    }
+    pub use crate::__if_kani as if_kani;
+}
 
 /// Bounds a model state needs so tactics can clone, hash and print it.
 /// Soundness: `Eq` must compare every field that affects behavior, and actions must be pure.
@@ -32,13 +56,17 @@ impl<T, E> Enabled for Result<T, E> {
 /// A decision procedure that discharges one theorem of a spec. Tactics are trusted, not re-checked.
 pub trait Tactic<S> {
     fn name(&self) -> &'static str;
+    /// What a verdict of this tactic relies on beyond the spec, shown in the report.
+    fn trusts(&self) -> &'static str;
     fn check(&self, spec: &Spec<S>, theorem: &Theorem<S>) -> Verdict<S>;
 }
 
-/// What a tactic established. Only `Proved` covers every reachable state.
+/// What a tactic established. `Checked` covers every reachable state of a finite model.
 #[derive(Debug)]
 pub enum Verdict<S> {
-    Proved {
+    /// Every state reachable with the listed arguments holds; a model check, not a proof
+    /// for all values.
+    Checked {
         states: usize,
     },
     /// Every state within `depth` actions holds; the user accepted this bound explicitly.
@@ -50,7 +78,7 @@ pub enum Verdict<S> {
     Sampled {
         runs: usize,
     },
-    /// The search ran out of budget before covering every state.
+    /// The tactic ran out of budget (states searched, or random walks) before a verdict.
     Inconclusive {
         states: usize,
     },
@@ -58,26 +86,67 @@ pub enum Verdict<S> {
     Refuted {
         trace: Vec<(String, S)>,
     },
+    /// A `reachable` theorem holds: the path from `init` to a step that satisfies it.
+    Reached {
+        trace: Vec<(String, S)>,
+    },
+    /// A `reachable` theorem: every reachable step was searched and none satisfies it.
+    Unreachable {
+        states: usize,
+    },
     Sorry {
         reason: String,
     },
 }
 
-enum Proof<S> {
-    Default,
-    By(Box<dyn Tactic<S>>),
-    Sorry(String),
+type StepFn<S> = Box<dyn Fn(&S, &str, &S) -> bool>;
+
+enum Property<S> {
+    /// Holds in every reachable state.
+    State(Box<dyn Fn(&S) -> bool>),
+    /// Holds for every step `(before, label, after)`.
+    Step(StepFn<S>),
+    /// Holds for at least one reachable step.
+    Reachable(StepFn<S>),
 }
 
 pub struct Theorem<S> {
     name: String,
-    holds: Box<dyn Fn(&S) -> bool>,
-    proof: Proof<S>,
+    property: Property<S>,
+    /// Why it is left unchecked, if it is.
+    sorry: Option<String>,
+}
+
+/// What one step means for a theorem.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Judged {
+    Holds,
+    Breaks,
+    /// The step witnesses a `reachable` theorem.
+    Reaches,
 }
 
 impl<S> Theorem<S> {
-    pub fn holds(&self, state: &S) -> bool {
-        (self.holds)(state)
+    /// What reaching `state` by `step` (`None` for `init`) means for this theorem.
+    pub fn judge(&self, step: Option<(&S, &str)>, state: &S) -> Judged {
+        let held = |held: bool| if held { Judged::Holds } else { Judged::Breaks };
+        match &self.property {
+            Property::State(holds) => held(holds(state)),
+            Property::Step(holds) => {
+                held(step.is_none_or(|(before, label)| holds(before, label, state)))
+            }
+            Property::Reachable(wanted)
+                if step.is_some_and(|(before, label)| wanted(before, label, state)) =>
+            {
+                Judged::Reaches
+            }
+            Property::Reachable(_) => Judged::Holds,
+        }
+    }
+
+    /// `true` for `reachable` theorems, which a search proves by finding one witness.
+    pub fn is_reachability(&self) -> bool {
+        matches!(self.property, Property::Reachable(_))
     }
 }
 
@@ -89,13 +158,46 @@ impl<S> Debug for Theorem<S> {
     }
 }
 
-type Successors<S> = Box<dyn Fn(&S, &mut Vec<(String, S)>)>;
+/// Runs `f(arg)` on a clone of a state: the labelled next state, or `None` if not enabled.
+fn labelled<S, A, R, F>(
+    name: &str,
+    f: F,
+) -> impl Fn(&S, &A) -> Option<(String, S)> + use<S, A, R, F>
+where
+    S: Clone,
+    A: Clone + Debug,
+    R: Enabled,
+    F: Fn(&mut S, A) -> R,
+{
+    let name = name.to_owned();
+    move |state, arg| {
+        let mut next = state.clone();
+        f(&mut next, arg.clone())
+            .enabled()
+            .then(|| (format!("{name}({arg:?})"), next))
+    }
+}
+
+/// Pushes every enabled `(label, next_state)` of one action.
+type AllSteps<S> = Box<dyn Fn(&S, &mut Vec<(String, S)>)>;
+/// One step with a random argument, `None` if it is not enabled.
+type AnyStep<S> = Box<dyn Fn(&S) -> Option<(String, S)>>;
+
+struct Action<S> {
+    name: String,
+    /// `None` when the argument is any value (`action_any`), which no search can list.
+    all: Option<AllSteps<S>>,
+    any: AnyStep<S>,
+}
 
 pub struct Spec<S> {
     init: S,
-    actions: Vec<Successors<S>>,
+    actions: Vec<Action<S>>,
     theorems: Vec<Theorem<S>>,
-    default_tactic: Box<dyn Tactic<S>>,
+    /// Set once, by `.by(..)`.
+    tactic: Option<Box<dyn Tactic<S>>>,
+    /// What the actions rely on, e.g. an SVM and its programs; added by `.trusting(..)`.
+    trusting: Vec<String>,
 }
 
 impl<S: Debug> Debug for Spec<S> {
@@ -108,12 +210,13 @@ impl<S: Debug> Debug for Spec<S> {
 }
 
 impl<S: State> Spec<S> {
-    pub fn new(init: S, default_tactic: impl Tactic<S> + 'static) -> Self {
+    pub fn new(init: S) -> Self {
         Self {
             init,
             actions: Vec::new(),
             theorems: Vec::new(),
-            default_tactic: Box::new(default_tactic),
+            tactic: None,
+            trusting: Vec::new(),
         }
     }
 
@@ -122,10 +225,28 @@ impl<S: State> Spec<S> {
     }
 
     /// Pushes every enabled `(label, next_state)` reachable from `state` in one action.
+    /// Panics on an `action_any`, whose arguments cannot be listed; check `unlisted()` first.
     pub fn successors(&self, state: &S, out: &mut Vec<(String, S)>) {
         for action in &self.actions {
-            action(state, out);
+            let all = action
+                .all
+                .as_ref()
+                .expect("an `action_any` has no list of steps");
+            all(state, out);
         }
+    }
+
+    /// The first `action_any`, which an exhaustive search cannot enumerate.
+    pub fn unlisted(&self) -> Option<&str> {
+        let unlisted = self.actions.iter().find(|action| action.all.is_none());
+        unlisted.map(|action| action.name.as_str())
+    }
+
+    /// One step by a random action and argument, drawn with `bolero_generator::any::any`; `None`
+    /// if that step is not enabled.
+    pub fn random_step(&self, state: &S) -> Option<(String, S)> {
+        let at = bolero_generator::any::any::<usize>() % self.actions.len().max(1);
+        (self.actions.get(at)?.any)(state)
     }
 
     /// Adds an action tried with every value of `domain`; it may mutate a clone of the state.
@@ -137,47 +258,101 @@ impl<S: State> Spec<S> {
     ) -> Self
     where
         A: Clone + Debug + 'static,
-        R: Enabled,
+        R: Enabled + 'static,
     {
-        let name = name.to_owned();
-        let domain: Vec<A> = domain.into_iter().collect();
-        self.actions.push(Box::new(move |state, out| {
-            for arg in &domain {
-                let mut next = state.clone();
-                if f(&mut next, arg.clone()).enabled() {
-                    out.push((format!("{name}({arg:?})"), next));
-                }
-            }
-        }));
-        self
-    }
-
-    /// States a property that must hold in every reachable state.
-    pub fn theorem(mut self, name: &str, holds: impl Fn(&S) -> bool + 'static) -> Self {
-        self.theorems.push(Theorem {
+        let step = Rc::new(labelled(name, f));
+        let domain: Rc<[A]> = domain.into_iter().collect();
+        let (every, listed) = (Rc::clone(&step), Rc::clone(&domain));
+        self.actions.push(Action {
             name: name.to_owned(),
-            holds: Box::new(holds),
-            proof: Proof::Default,
+            all: Some(Box::new(move |state, out| {
+                out.extend(listed.iter().filter_map(|arg| every(state, arg)));
+            })),
+            any: Box::new(move |state| {
+                let arg =
+                    domain.get(bolero_generator::any::any::<usize>() % domain.len().max(1))?;
+                step(state, arg)
+            }),
         });
         self
     }
 
-    /// Proves the last stated theorem with `tactic`, like Lean's `by`.
-    pub fn by(self, tactic: impl Tactic<S> + 'static) -> Self {
-        self.prove_last(Proof::By(Box::new(tactic)))
+    /// Adds an action tried with any value of `A`, so only random walks (`by = plausible`)
+    /// check it; `decide` needs the listed arguments of `action`.
+    pub fn action_any<A, R>(mut self, name: &str, f: impl Fn(&mut S, A) -> R + 'static) -> Self
+    where
+        A: Arbitrary,
+        R: Enabled + 'static,
+    {
+        let step = labelled(name, f);
+        self.actions.push(Action {
+            name: name.to_owned(),
+            all: None,
+            any: Box::new(move |state| step(state, &bolero_generator::any::any::<A>())),
+        });
+        self
+    }
+
+    fn push_theorem(mut self, name: &str, property: Property<S>) -> Self {
+        self.theorems.push(Theorem {
+            name: name.to_owned(),
+            property,
+            sorry: None,
+        });
+        self
+    }
+
+    /// States a property that must hold in every reachable state.
+    pub fn theorem(self, name: &str, holds: impl Fn(&S) -> bool + 'static) -> Self {
+        self.push_theorem(name, Property::State(Box::new(holds)))
+    }
+
+    /// States a property of every step `(before, label, after)`, e.g. who may move funds.
+    pub fn step_theorem(self, name: &str, holds: impl Fn(&S, &str, &S) -> bool + 'static) -> Self {
+        self.push_theorem(name, Property::Step(Box::new(holds)))
+    }
+
+    /// States that some reachable step `(before, label, after)` satisfies `wanted`, e.g. that
+    /// the owner can withdraw at all; it guards the other theorems against holding vacuously.
+    pub fn reachable(self, name: &str, wanted: impl Fn(&S, &str, &S) -> bool + 'static) -> Self {
+        self.push_theorem(name, Property::Reachable(Box::new(wanted)))
+    }
+
+    /// Checks every theorem with `tactic`, like Lean's `by`; `#[gentzen::theorem(by = ..)]` calls it.
+    pub fn by(mut self, tactic: impl Tactic<S> + 'static) -> Self {
+        assert!(
+            self.tactic.is_none(),
+            "the tactic is given twice; with `#[gentzen::theorem(by = ..)]`, drop `.by(..)` from the body"
+        );
+        self.tactic = Some(Box::new(tactic));
+        self
+    }
+
+    /// Names what the actions rely on, e.g. `svm.trusted()`; the report lists it with each
+    /// passing verdict, like Lean's `#print axioms`. Nothing enforces it: a spec that runs an
+    /// SVM without it reports only its tactic's trust.
+    pub fn trusting(mut self, what: impl Into<String>) -> Self {
+        self.trusting.push(what.into());
+        self
+    }
+
+    /// The tactic's trust base and everything given to `.trusting(..)`.
+    fn trust_base(&self) -> String {
+        let tactic = self.tactic.as_ref().map(|tactic| tactic.trusts());
+        let all: Vec<&str> = tactic
+            .into_iter()
+            .chain(self.trusting.iter().map(String::as_str))
+            .collect();
+        all.join(", ")
     }
 
     /// Leaves the last stated theorem unchecked on purpose; it is listed in the report.
-    pub fn sorry(self, reason: &str) -> Self {
-        self.prove_last(Proof::Sorry(reason.to_owned()))
-    }
-
-    fn prove_last(mut self, proof: Proof<S>) -> Self {
+    pub fn sorry(mut self, reason: &str) -> Self {
         let theorem = self
             .theorems
             .last_mut()
-            .expect("`.by()` / `.sorry()` must follow `.theorem()`");
-        theorem.proof = proof;
+            .expect("`.sorry()` must follow `.theorem()`");
+        theorem.sorry = Some(reason.to_owned());
         self
     }
 
@@ -190,13 +365,12 @@ impl<S: State> Spec<S> {
     }
 
     fn check(&self, theorem: &Theorem<S>) -> (&'static str, Verdict<S>) {
-        match &theorem.proof {
-            Proof::Default => (
-                self.default_tactic.name(),
-                self.default_tactic.check(self, theorem),
-            ),
-            Proof::By(tactic) => (tactic.name(), tactic.check(self, theorem)),
-            Proof::Sorry(reason) => (
+        match &theorem.sorry {
+            None => {
+                let tactic = self.tactic.as_ref().expect("no tactic: add `.by(..)`");
+                (tactic.name(), tactic.check(self, theorem))
+            }
+            Some(reason) => (
                 "sorry",
                 Verdict::Sorry {
                     reason: reason.clone(),
@@ -208,6 +382,7 @@ impl<S: State> Spec<S> {
     /// Prints the report and panics if any theorem is refuted or inconclusive.
     pub fn run(self) {
         let test = report::test_name();
+        let trusts = self.trust_base();
         let failures: Vec<_> = self
             .theorems
             .iter()
@@ -217,7 +392,7 @@ impl<S: State> Spec<S> {
                     |test| format!("{test}: {}", theorem.name),
                 );
                 let (tactic, verdict) = self.check(theorem);
-                verdict.report(&name, tactic)
+                verdict.report(&name, tactic, &trusts)
             })
             .collect();
         assert!(failures.is_empty(), "{}", failures.join("\n\n"));

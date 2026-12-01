@@ -1,0 +1,25 @@
+[package]
+name = "pinocchio-vault"
+description = "A lamport vault: anyone deposits, only the owner stored in its data withdraws"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.89"                                                                              # pinocchio requires it
+license.workspace = true
+publish = false
+
+# Build: `scripts/build-programs.sh`
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[features]
+no-entrypoint = []
+
+[dependencies]
+pinocchio = "0.11.1"
+pinocchio-system = "0.6.1"
+
+# Not the workspace lints: the entrypoint macros need `unsafe`, which they forbid.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = [
+    'cfg(target_os, values("solana"))',
+] }

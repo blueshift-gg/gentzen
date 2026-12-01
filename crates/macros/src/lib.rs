@@ -3,22 +3,25 @@
 use proc_macro::{Delimiter, Spacing, TokenStream, TokenTree};
 use proc_macro_crate::{FoundCrate, crate_name};
 
-/// Marks a theorem. `cargo gentzen` runs every theorem and nothing else.
+/// Marks a theorem and names its tactic. `cargo gentzen` runs every theorem and nothing else.
 ///
 /// ```ignore
-/// #[gentzen::theorem]                                // checks itself: `check(..).run()`
-/// fn vault_invariants() { .. }
+/// #[gentzen::theorem(by = decide, depth = 4)]        // a spec: every reachable state
+/// fn vault_invariants() -> Spec<Vault> { check(..).action(..).theorem(..) }
 ///
 /// #[gentzen::theorem(by = bv_decide)]                // arguments are ∀ variables
 /// fn conserves(a: u64, b: u64) -> bool { .. }
 ///
 /// #[gentzen::theorem(by = plausible, runs = 5_000)]  // options: `plausible().runs(5_000)`
 /// fn monotonic(a: u64, b: u64) -> bool { .. }
+///
+/// #[gentzen::theorem(by = plausible, steps = 30)]    // a spec by random walks, for `action_any`
+/// fn any_amount() -> Spec<Vault> { .. }
 /// ```
 ///
 /// - `by = bv_decide` also makes the theorem a Kani proof.
 /// - The report describes it with `description = ".."`, else the doc comment's first paragraph.
-/// - The fn stays as written; a generated test calls it.
+/// - The fn stays as written; a generated test, named after the tactic, calls it.
 #[proc_macro_attribute]
 pub fn theorem(attr: TokenStream, item: TokenStream) -> TokenStream {
     let Settings {
@@ -30,55 +33,66 @@ pub fn theorem(attr: TokenStream, item: TokenStream) -> TokenStream {
         Err(message) => return error(message),
     };
     let tokens: Vec<TokenTree> = item.into_iter().collect();
-    let found = tokens.windows(3).find_map(|window| match window {
+    let found = tokens.windows(4).find_map(|window| match window {
         [
             TokenTree::Ident(kw),
             TokenTree::Ident(name),
             TokenTree::Group(params),
+            after,
         ] if kw.to_string() == "fn" && params.delimiter() == Delimiter::Parenthesis => {
-            Some((name.to_string(), !params.stream().is_empty()))
+            let returns = matches!(after, TokenTree::Punct(arrow) if arrow.as_char() == '-');
+            Some((name.to_string(), !params.stream().is_empty(), returns))
         }
         _ => None,
     });
-    let Some((name, has_args)) = found else {
+    let Some((name, has_args, returns)) = found else {
         return error("`#[gentzen::theorem]` goes on a non-generic `fn`");
     };
     let attrs = outer_attributes(&tokens);
     if attrs.iter().any(|attr| attr.name == "should_panic") {
         return error("a theorem must hold; test expected failures with a plain `#[test]`");
     }
-    let gentzen = match crate_name("gentzen") {
-        Ok(FoundCrate::Name(renamed)) => format!("::{renamed}"),
-        Ok(FoundCrate::Itself) => "crate".to_owned(),
-        Err(_) => "::gentzen".to_owned(),
+    let gentzen = gentzen_path();
+    let Some(tactic) = tactic else {
+        return error(
+            "a theorem names its tactic: `by = decide` for a spec, `by = plausible` or `bv_decide` for ∀ arguments",
+        );
     };
-    let (kani, returns, run) = match (has_args, tactic) {
-        (false, None) => ("", "-> impl ::std::process::Termination", name.clone()),
-        (true, Some(tactic)) => {
-            // gentzen's own tactics need no import; options are builder calls.
-            let path = if matches!(tactic.as_str(), "bv_decide" | "plausible") {
-                format!("{gentzen}::")
-            } else {
-                String::new()
-            };
-            let by = format!("{path}{tactic}(){options}");
-            let kani = if tactic == "bv_decide" {
-                "#[cfg_attr(kani, kani::proof)]"
-            } else {
-                ""
-            };
-            (kani, "", format!("|| {gentzen}::forall({name}).by({by})"))
-        }
-        (false, _) => {
+    // `cargo gentzen` reads the tactic back from the test name, up to the first `__`.
+    let named = tactic.trim_start_matches("r#");
+    if named.contains("__") || named.ends_with('_') {
+        return error("a tactic name cannot contain `__` or end in `_`");
+    }
+    // gentzen's own tactics need no import; options are builder calls.
+    let path = if matches!(named, "decide" | "bv_decide" | "plausible") {
+        format!("{gentzen}::")
+    } else {
+        String::new()
+    };
+    let by = format!("{path}{tactic}(){options}");
+    let run = match (has_args, named) {
+        (true, "decide") => {
             return error(
-                "`by = ..` proves a claim over arguments; add the ∀ variables as fn arguments",
+                "`decide` checks a spec: drop the arguments and return `Spec<S>` from `check(..)`",
             );
         }
-        (true, None) => {
+        (false, "bv_decide") => {
             return error(
-                "a theorem with arguments needs a tactic: `#[gentzen::theorem(by = ..)]`",
+                "`bv_decide` proves a claim over arguments; add the ∀ variables as fn arguments, or use `by = decide` or `plausible` for a spec",
             );
         }
+        (false, _) if !returns => {
+            return error(
+                "a spec theorem returns its spec: `fn t() -> Spec<S> { check(..).action(..).theorem(..) }`, without `.run()`",
+            );
+        }
+        (true, _) => format!("|| {gentzen}::forall({name}).by({by})"),
+        (false, _) => format!("|| {name}().by({by}).run()"),
+    };
+    let kani = if named == "bv_decide" {
+        "#[cfg_attr(kani, kani::proof)]"
+    } else {
+        ""
     };
     // Kani builds only what it proves, so theorems may use crates it cannot compile (an SVM, say).
     let gate = if kani.is_empty() {
@@ -101,10 +115,11 @@ pub fn theorem(attr: TokenStream, item: TokenStream) -> TokenStream {
     // Else the `///` comment describes it; each of its lines is its own `#[doc]`.
     let doc: Vec<String> = attrs.iter().filter_map(|attr| attr.doc.clone()).collect();
     let doc = description.unwrap_or_else(|| format!("concat!({})", doc.join(", \"\\n\", ")));
-    // `cargo gentzen` runs only tests with this prefix; it must match `THEOREM_MARKER` there.
+    // `cargo gentzen` runs only tests with this prefix and selects `--by` from the tactic after it;
+    // both must match `THEOREM_MARKER` and `split_marked` there.
     let test = format!(
         "#[test] {gate} {kani} {for_test} #[allow(non_snake_case)]
-        fn __gentzen_theorem_{marked}() {returns} {{
+        fn __gentzen_theorem_{named}__{marked}() {{
             {gentzen}::run_theorem(env!(\"CARGO_PKG_NAME\"), concat!(module_path!(), \"::{marked}\"), {doc}, {run})
         }}"
     );
@@ -118,6 +133,109 @@ pub fn theorem(attr: TokenStream, item: TokenStream) -> TokenStream {
     out.extend(kept.map(|(_, token)| token));
     out.extend(test.parse::<TokenStream>().expect("generated test parses"));
     out
+}
+
+/// Lets a type be a theorem argument: random values for `plausible`, symbolic ones under Kani.
+///
+/// ```ignore
+/// #[derive(Clone, Debug, gentzen::Arbitrary)]
+/// struct Node { stake: u32, byzantine: bool }
+/// ```
+///
+/// Structs and enums without generic parameters; every field must be `Arbitrary` too.
+#[proc_macro_derive(Arbitrary)]
+pub fn derive_arbitrary(item: TokenStream) -> TokenStream {
+    let input = syn::parse_macro_input!(item as syn::DeriveInput);
+    let name = &input.ident;
+    if !input.generics.params.is_empty() {
+        return error("`gentzen::Arbitrary` derives only for types without generic parameters");
+    }
+    let gentzen: proc_macro2::TokenStream = gentzen_path().parse().expect("path parses");
+    let private = quote::quote!(#gentzen::__private);
+    // One expression per field, from `bolero` (random) or `kani` (symbolic).
+    type Tokens = proc_macro2::TokenStream;
+    let build = |path: &Tokens, fields: &syn::Fields, field: &Tokens| match fields {
+        syn::Fields::Named(named) => {
+            let names = named.named.iter().map(|f| &f.ident);
+            quote::quote!(#path { #(#names: #field,)* })
+        }
+        syn::Fields::Unnamed(unnamed) => {
+            let values = unnamed.unnamed.iter().map(|_| field);
+            quote::quote!(#path (#(#values,)*))
+        }
+        syn::Fields::Unit => quote::quote!(#path),
+    };
+    let random = quote::quote!(__driver.produce()?);
+    let symbolic = quote::quote!(#private::kani::any());
+    let (generate, any) = match &input.data {
+        syn::Data::Struct(data) => {
+            let this = quote::quote!(Self);
+            let random = build(&this, &data.fields, &random);
+            (
+                quote::quote!(Some(#random)),
+                build(&this, &data.fields, &symbolic),
+            )
+        }
+        syn::Data::Enum(data) if !data.variants.is_empty() => {
+            let count = data.variants.len();
+            let variants: Vec<_> = data
+                .variants
+                .iter()
+                .map(|v| {
+                    let ident = &v.ident;
+                    let path = quote::quote!(Self::#ident);
+                    (
+                        build(&path, &v.fields, &random),
+                        build(&path, &v.fields, &symbolic),
+                    )
+                })
+                .collect();
+            let at = 0..count;
+            let random = variants.iter().map(|(random, _)| random);
+            // Every index past the last variant picks it, so no `kani::assume` is needed.
+            let last = count - 1;
+            let picks = (0..last).map(|i| quote::quote!(#i));
+            let symbolic: Vec<_> = variants.iter().map(|(_, symbolic)| symbolic).collect();
+            let (init, tail) = symbolic.split_at(last);
+            (
+                quote::quote!(match __driver.gen_variant(#count, 0)? {
+                    #(#at => Some(#random),)*
+                    _ => None,
+                }),
+                quote::quote!(match #private::kani::any::<usize>() {
+                    #(#picks => #init,)*
+                    _ => #(#tail)*,
+                }),
+            )
+        }
+        _ => return error("`gentzen::Arbitrary` derives only for structs and non-empty enums"),
+    };
+    // shortcut: no depth guard, so a recursive type can overflow the stack; add bolero's
+    // `enter_product`/`enter_sum` if gentzen ever generates trees.
+    quote::quote! {
+        impl #private::TypeGenerator for #name {
+            fn generate<D: #private::Driver>(__driver: &mut D) -> Option<Self> {
+                #generate
+            }
+        }
+        #private::if_kani! {
+            impl #private::kani::Arbitrary for #name {
+                fn any() -> Self {
+                    #any
+                }
+            }
+        }
+    }
+    .into()
+}
+
+/// How the consumer names the gentzen crate.
+fn gentzen_path() -> String {
+    match crate_name("gentzen") {
+        Ok(FoundCrate::Name(renamed)) => format!("::{renamed}"),
+        Ok(FoundCrate::Itself) => "crate".to_owned(),
+        Err(_) => "::gentzen".to_owned(),
+    }
 }
 
 struct Settings {
@@ -198,9 +316,6 @@ fn settings(attr: TokenStream) -> Result<Settings, &'static str> {
                 settings.options.push_str(&format!(".{key}({value})"));
             }
         }
-    }
-    if settings.tactic.is_none() && !settings.options.is_empty() {
-        return Err("tactic options need a tactic: `by = plausible, runs = 5_000`");
     }
     Ok(settings)
 }

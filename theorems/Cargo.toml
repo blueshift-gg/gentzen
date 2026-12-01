@@ -3,7 +3,7 @@ name = "gentzen-theorems"
 description = "Theorems about small programs; `cargo gentzen` in this directory shows the full report"
 version.workspace = true
 edition.workspace = true
-rust-version = "1.89"                                                                              # Solana SDK crates require it
+rust-version = "1.89"                                                                                  # Solana SDK crates require it
 license.workspace = true
 publish = false
 
@@ -12,8 +12,10 @@ gentzen = { path = "../crates/gentzen" }
 
 # Kani compiles every dependency and cannot build the SVM; theorems without `by = bv_decide` are not built under Kani.
 [target.'cfg(not(kani))'.dev-dependencies]
-bolero-generator.workspace = true                                                                  # derives random Alpenglow `NodeVotes`
 gentzen-solana = { path = "../crates/solana" }
+pinocchio-vault = { path = "programs/pinocchio-vault", features = [
+    "no-entrypoint",
+] } # instruction tags; its `.so` is in tests/fixtures
 solana-system-interface = { version = "3.2", features = ["bincode"] }
 
 [lints]

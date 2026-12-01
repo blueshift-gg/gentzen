@@ -31,8 +31,14 @@ pub fn green(text: &str) -> String {
 pub fn yellow(text: &str) -> String {
     paint("33", text)
 }
+pub fn blue(text: &str) -> String {
+    paint("34", text)
+}
 pub fn red(text: &str) -> String {
     paint("31", text)
+}
+pub fn magenta(text: &str) -> String {
+    paint("35", text)
 }
 pub fn cyan(text: &str) -> String {
     paint("36", text)

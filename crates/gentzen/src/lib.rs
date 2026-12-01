@@ -2,12 +2,12 @@
 
 pub use gentzen_core::*;
 pub use gentzen_decide::{Decide, decide};
-pub use gentzen_macros::theorem;
+pub use gentzen_macros::{Arbitrary, theorem};
 pub use gentzen_plausible::{Plausible, plausible};
 
-/// Starts a spec from `init`; theorems without `.by()` use `decide()`.
+/// Starts a spec from `init`; `#[gentzen::theorem(by = ..)]` names its tactic.
 pub fn check<S: State>(init: S) -> Spec<S> {
-    Spec::new(init, decide())
+    Spec::new(init)
 }
 
 /// Symbolic proof via Kani. Under `cargo test` it samples randomly; `cargo kani --tests` proves.
@@ -23,7 +23,12 @@ impl FnTactic for BvDecide {
         "bv_decide sampled; `cargo gentzen` proves it with Kani"
     }
 
+    // This is only the sampled run; cargo-gentzen labels the Kani proof as trusting Kani and CBMC.
+    fn trusts(&self) -> &'static str {
+        "bolero's generators"
+    }
+
     fn check<A: Arbitrary, C: Claim<A>>(&self, claim: &C) -> Verdict<A> {
-        plausible().check(claim)
+        FnTactic::check(&plausible(), claim)
     }
 }

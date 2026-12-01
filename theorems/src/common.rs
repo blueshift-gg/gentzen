@@ -2,7 +2,7 @@
 //! The first paragraph of a theorem's doc comment is its description in the report.
 
 use crate::{Vault, fee, transfer};
-use gentzen::{assume, check, decide};
+use gentzen::{Spec, assume, check};
 
 /// A transfer moves value between two balances without creating or destroying any.
 ///
@@ -33,15 +33,13 @@ fn fee_is_monotonic(a: u64, b: u64, bps: u16) -> bool {
 /// Whatever the order of deposits and withdrawals, the vault never pays out more than it took in.
 ///
 /// State-machine theorems: `decide` checks every reachable vault state; no Kani needed.
-#[gentzen::theorem]
-fn vault_invariants() {
+#[gentzen::theorem(by = decide)]
+fn vault_invariants() -> Spec<Vault> {
     check(Vault::default())
         .action("deposit", [1, 5], Vault::deposit)
         .action("withdraw", [1, 5], Vault::withdraw)
         .theorem("no overdraft", |v| v.balance <= v.deposited)
         .theorem("deposits capped", |v| v.deposited <= 20)
-        .by(decide().depth(4))
         .theorem("fees accrue to the treasury", |_| true)
         .sorry("fees are not modelled yet")
-        .run();
 }

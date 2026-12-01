@@ -1,8 +1,6 @@
 //! Solana runtime rules as theorems: instructions run on a real SVM, `decide` tries every order.
 
-mod alpenglow;
-
-use gentzen::check;
+use gentzen::{Spec, check};
 use gentzen_solana::{Account, Accounts, Svm, address};
 use solana_system_interface::{instruction as system, program::ID as SYSTEM};
 
@@ -15,8 +13,8 @@ fn total(s: &Accounts) -> u64 {
 }
 
 /// Transfers and account creation move lamports between accounts but never mint or burn them.
-#[gentzen::theorem]
-fn lamports_are_conserved() {
+#[gentzen::theorem(by = decide)]
+fn lamports_are_conserved() -> Spec<Accounts> {
     let (alice, bob, vault, program) = (
         address("alice"),
         address("bob"),
@@ -29,6 +27,7 @@ fn lamports_are_conserved() {
         (bob, wallet(0)),
         (vault, wallet(0)),
     ]))
+    .trusting(svm.trusted())
     .action(
         "alice pays bob",
         [1, 5],
@@ -45,12 +44,11 @@ fn lamports_are_conserved() {
         svm.instruction(move |amt| system::create_account(&alice, &vault, amt, 8, &program)),
     )
     .theorem("lamports conserved", move |s| total(s) == 10)
-    .run();
 }
 
 /// Only the owner's signature moves lamports out: bob's unsigned debits of alice always fail.
-#[gentzen::theorem]
-fn no_theft_without_signature() {
+#[gentzen::theorem(by = decide)]
+fn no_theft_without_signature() -> Spec<Accounts> {
     let (alice, bob, carol) = (address("alice"), address("bob"), address("carol"));
     let svm = Svm::default();
     let unsigned_debit = move |amt| {
@@ -63,6 +61,7 @@ fn no_theft_without_signature() {
         (bob, wallet(0)),
         (carol, wallet(0)),
     ]))
+    .trusting(svm.trusted())
     .action(
         "alice pays carol",
         [1, 5],
@@ -74,16 +73,16 @@ fn no_theft_without_signature() {
         svm.instruction(unsigned_debit),
     )
     .theorem("bob never gains", move |s| s.get(&bob).lamports == 0)
-    .run();
 }
 
 /// An address is created once: after that it stays owned by its program, with its size,
 /// even if it is created again or receives more lamports.
-#[gentzen::theorem]
-fn accounts_are_created_once() {
+#[gentzen::theorem(by = decide)]
+fn accounts_are_created_once() -> Spec<Accounts> {
     let (alice, vault, program) = (address("alice"), address("vault"), address("program"));
     let svm = Svm::default();
     check(Accounts(vec![(alice, wallet(10)), (vault, wallet(0))]))
+        .trusting(svm.trusted())
         .action(
             "create vault",
             [2, 3],
@@ -100,5 +99,4 @@ fn accounts_are_created_once() {
                 || (vault.owner == program && vault.data.len() == 8)
         })
         .theorem("lamports conserved", move |s| total(s) == 10)
-        .run();
 }

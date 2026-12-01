@@ -1,7 +1,5 @@
 //! Votor's stake thresholds and one slot's notar votes.
 
-use bolero_generator::TypeGenerator;
-
 pub const BP_DENOM: u64 = 10_000;
 pub const MAX_BYZANTINE_BP: u64 = 2_000;
 pub const FAST_FINALIZATION_BP: u64 = 8_000;
@@ -13,14 +11,14 @@ pub fn meets_threshold(stake: u64, bp: u64, total: u64) -> bool {
 }
 
 /// `u32` stake keeps the sum of a network's stakes in `u64`.
-#[derive(Clone, Copy, Debug, TypeGenerator)]
+#[derive(Clone, Copy, Debug, gentzen::Arbitrary)]
 pub struct Node {
     pub stake: u32,
     pub byzantine: bool,
 }
 
 /// Candidate blocks for one slot; a leader may propose several (Lean's `BlockId`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, TypeGenerator)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, gentzen::Arbitrary)]
 pub enum Block {
     B1,
     B2,
@@ -32,8 +30,8 @@ impl Block {
 }
 
 /// A node and, per candidate block, whether it notar-voted for it in one slot.
-/// An array, not a set: bolero discards generated sets that collapse duplicates.
-#[derive(Clone, Copy, Debug, TypeGenerator)]
+/// An array, not a set: the random generator discards sets that collapse duplicates.
+#[derive(Clone, Copy, Debug, gentzen::Arbitrary)]
 pub struct NodeVotes {
     pub node: Node,
     pub notar: [bool; Block::ALL.len()],

@@ -1,22 +1,37 @@
 //! `plausible`: random inputs with shrinking, like Lean's `plausible`. Evidence, never proof.
+//! For a spec it takes random walks of random actions and arguments from `init`; these are
+//! not shrunk, so a refutation shows the first failing walk found.
 
+use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use gentzen_core::{Arbitrary, Claim, FnTactic, Rejected, Verdict};
+use gentzen_core::{
+    Arbitrary, Claim, FnTactic, Judged, Rejected, Spec, State, Tactic, Theorem, Verdict,
+};
 
 #[derive(Debug, Clone)]
 pub struct Plausible {
     runs: usize,
+    steps: usize,
 }
 
 pub fn plausible() -> Plausible {
-    Plausible { runs: 1_000 }
+    Plausible {
+        runs: 1_000,
+        steps: 20,
+    }
 }
 
 impl Plausible {
     pub fn runs(mut self, runs: usize) -> Self {
         self.runs = runs;
+        self
+    }
+
+    /// Actions per random walk when checking a spec.
+    pub fn steps(mut self, steps: usize) -> Self {
+        self.steps = steps;
         self
     }
 }
@@ -30,6 +45,10 @@ struct Tally {
 impl FnTactic for Plausible {
     fn name(&self) -> &'static str {
         "plausible"
+    }
+
+    fn trusts(&self) -> &'static str {
+        "bolero's generators"
     }
 
     fn check<A: Arbitrary, C: Claim<A>>(&self, claim: &C) -> Verdict<A> {
@@ -76,4 +95,115 @@ fn sample<A: Arbitrary, C: Claim<A>>(runs: usize, claim: &AssertUnwindSafe<&C>, 
                 }
             },
         );
+}
+
+/// What the random walks found so far; the first refuting walk ends the search.
+struct Walks<S> {
+    runs: usize,
+    /// Steps that were enabled, across all walks; none means nothing was checked.
+    moved: usize,
+    refuted: Option<Vec<(String, S)>>,
+    reached: Option<Vec<(String, S)>>,
+    /// A panic other than a refutation, e.g. an untracked account, rethrown after bolero.
+    crashed: Option<Box<dyn std::any::Any + Send>>,
+}
+
+impl<S: State> Tactic<S> for Plausible {
+    fn name(&self) -> &'static str {
+        "plausible"
+    }
+
+    fn trusts(&self) -> &'static str {
+        "bolero's generators"
+    }
+
+    fn check(&self, spec: &Spec<S>, theorem: &Theorem<S>) -> Verdict<S> {
+        let walks = RefCell::new(Walks {
+            runs: 0,
+            moved: 0,
+            refuted: None,
+            reached: None,
+            crashed: None,
+        });
+        let reachability = theorem.is_reachability();
+        // Safe: nothing unwinds through bolero; a walk's own panic is caught and kept.
+        let context = AssertUnwindSafe((spec, theorem, &walks, self.steps));
+        run_walks(self.runs, move || {
+            let context = &context;
+            let (spec, theorem, walks, steps) = context.0;
+            let mut walks = walks.borrow_mut();
+            // bolero cannot stop early; once there is a verdict, the remaining runs do nothing.
+            let decided = walks.refuted.is_some() || (reachability && walks.reached.is_some());
+            if decided || walks.crashed.is_some() {
+                return;
+            }
+            match catch_unwind(AssertUnwindSafe(|| walk(spec, theorem, steps))) {
+                // bolero ran out of input for an argument: skip the walk, as it skips such inputs.
+                Err(payload) if payload.is::<bolero::generator::bolero_generator::any::Error>() => {
+                }
+                Err(payload) => walks.crashed = Some(payload),
+                Ok((trace, moved, judged)) => {
+                    walks.runs += 1;
+                    walks.moved += moved;
+                    match judged {
+                        Judged::Holds => {}
+                        Judged::Breaks => walks.refuted = Some(trace),
+                        Judged::Reaches => walks.reached = Some(trace),
+                    }
+                }
+            }
+        });
+        let walks = walks.into_inner();
+        if let Some(payload) = walks.crashed {
+            resume_unwind(payload);
+        }
+        match (walks.refuted, walks.reached) {
+            (Some(trace), _) => Verdict::Refuted { trace },
+            (None, Some(trace)) if reachability => Verdict::Reached { trace },
+            // Not finding a step is no proof that it is unreachable.
+            (None, _) if reachability => Verdict::Inconclusive { states: walks.runs },
+            _ => {
+                // Like `assume` rejecting every input: nothing ran, so nothing was sampled.
+                assert!(
+                    walks.moved > 0,
+                    "no random step was enabled in {} walks; check the actions",
+                    walks.runs
+                );
+                Verdict::Sampled { runs: walks.runs }
+            }
+        }
+    }
+}
+
+/// One random walk of up to `steps` actions from `init`, stopping where the theorem breaks or
+/// a `reachable` step is found. Returns the walk, how many steps were enabled, and the verdict.
+fn walk<S: State>(
+    spec: &Spec<S>,
+    theorem: &Theorem<S>,
+    steps: usize,
+) -> (Vec<(String, S)>, usize, Judged) {
+    let mut trace = vec![("init".to_owned(), spec.init().clone())];
+    let judged = theorem.judge(None, spec.init());
+    if judged != Judged::Holds {
+        return (trace, 0, judged);
+    }
+    let mut moved = 0;
+    for _ in 0..steps {
+        let state = &trace.last().expect("a walk starts at init").1;
+        let Some((label, next)) = spec.random_step(state) else {
+            continue;
+        };
+        let judged = theorem.judge(Some((state, label.as_str())), &next);
+        trace.push((label, next));
+        moved += 1;
+        if judged != Judged::Holds {
+            return (trace, moved, judged);
+        }
+    }
+    (trace, moved, Judged::Holds)
+}
+
+// Separate fn because `bolero::check!()` may `return;` early.
+fn run_walks(runs: usize, walk: impl FnMut() + std::panic::RefUnwindSafe) {
+    bolero::check!().with_iterations(runs).run(walk);
 }

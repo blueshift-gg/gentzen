@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use gentzen_core::{Spec, State, Tactic, Theorem, Verdict};
+use gentzen_core::{Judged, Spec, State, Tactic, Theorem, Verdict};
 
 #[derive(Debug, Clone)]
 pub struct Decide {
@@ -36,44 +36,73 @@ impl<S: State> Tactic<S> for Decide {
         "decide"
     }
 
+    fn trusts(&self) -> &'static str {
+        "the decide search"
+    }
+
     fn check(&self, spec: &Spec<S>, theorem: &Theorem<S>) -> Verdict<S> {
+        if let Some(action) = spec.unlisted() {
+            panic!(
+                "decide tries every listed argument, but `{action}` takes any value; use `by = plausible`"
+            );
+        }
+        let init = spec.init();
+        if theorem.judge(None, init) == Judged::Breaks {
+            return Verdict::Refuted {
+                trace: vec![("init".to_owned(), init.clone())],
+            };
+        }
+        let reachability = theorem.is_reachability();
+        // Reachability without a witness within the bound decides nothing.
+        let bounded = |states, depth| match reachability {
+            true => Verdict::Inconclusive { states },
+            false => Verdict::Bounded { states, depth },
+        };
+        if self.depth == Some(0) {
+            return bounded(1, 0);
+        }
         // Each state maps to its BFS parent, so the first violation found has the shortest trace.
-        let mut parents: HashMap<S, Option<(S, String)>> =
-            HashMap::from([(spec.init().clone(), None)]);
-        let mut frontier = vec![spec.init().clone()];
+        let mut parents: HashMap<S, Option<(S, String)>> = HashMap::from([(init.clone(), None)]);
+        let mut frontier = vec![init.clone()];
         let mut successors = Vec::new();
         let mut depth = 0;
         loop {
             let mut next = Vec::new();
+            // Every step is checked, also into a state seen before: step theorems judge the move.
             for state in &frontier {
-                if !theorem.holds(state) {
-                    return Verdict::Refuted {
-                        trace: trace(&parents, state),
-                    };
-                }
                 spec.successors(state, &mut successors);
                 for (label, succ) in successors.drain(..) {
+                    let judged = theorem.judge(Some((state, label.as_str())), &succ);
+                    if judged != Judged::Holds {
+                        let mut trace = trace(&parents, state);
+                        trace.push((label, succ));
+                        return match judged {
+                            Judged::Reaches => Verdict::Reached { trace },
+                            _ => Verdict::Refuted { trace },
+                        };
+                    }
                     if !parents.contains_key(&succ) {
                         parents.insert(succ.clone(), Some((state.clone(), label)));
                         next.push(succ);
                     }
                 }
             }
-            let checked = parents.len() - next.len();
+            // Every state within `depth` actions is now checked.
+            depth += 1;
+            let states = parents.len();
             if next.is_empty() {
-                return Verdict::Proved { states: checked };
-            }
-            if self.depth == Some(depth) {
-                return Verdict::Bounded {
-                    states: checked,
-                    depth,
+                return match reachability {
+                    true => Verdict::Unreachable { states },
+                    false => Verdict::Checked { states },
                 };
             }
-            if parents.len() > self.max_states {
-                return Verdict::Inconclusive { states: checked };
+            if self.depth == Some(depth) {
+                return bounded(states, depth);
+            }
+            if states > self.max_states {
+                return Verdict::Inconclusive { states };
             }
             frontier = next;
-            depth += 1;
         }
     }
 }

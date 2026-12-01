@@ -90,6 +90,8 @@ claim_for_arity!(A, B, C, D, E, G, H, I);
 /// A tactic for function theorems; it panics with the failing input on refutation.
 pub trait FnTactic {
     fn name(&self) -> &'static str;
+    /// What a verdict of this tactic relies on beyond the claim, shown in the report.
+    fn trusts(&self) -> &'static str;
     fn check<A: Arbitrary, C: Claim<A>>(&self, claim: &C) -> Verdict<A>;
 }
 
@@ -128,7 +130,7 @@ impl<A: Arbitrary, C: Claim<A>> Forall<A, C> {
             }));
             match checked {
                 Ok(verdict) => {
-                    if let Some(failure) = verdict.report(&name, tactic.name()) {
+                    if let Some(failure) = verdict.report(&name, tactic.name(), tactic.trusts()) {
                         panic!("{failure}");
                     }
                 }

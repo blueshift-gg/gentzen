@@ -31,41 +31,74 @@ impl Vault {
     }
 }
 
-#[test]
-fn verdicts_are_honest() {
-    let spec = Spec::new(Vault::default(), decide())
+fn vault() -> Spec<Vault> {
+    Spec::new(Vault::default())
         .action("deposit", [1, 5], Vault::deposit)
         .action("withdraw", [1, 5], Vault::withdraw)
         .theorem("no overdraft", |v| v.balance <= v.deposited)
-        .theorem("no overdraft, shallow", |v| v.balance <= v.deposited)
-        .by(decide().depth(2))
+}
+
+#[test]
+fn verdicts_are_honest() {
+    let spec = vault()
+        .by(decide())
         .theorem("balance under 7", |v| v.balance < 7)
         .theorem("fees never exceed cap", |_| true)
         .sorry("fees not modelled yet");
 
     let verdicts = spec.verify();
     assert!(
-        matches!(verdicts[0], ("no overdraft", Verdict::Proved { .. })),
+        matches!(verdicts[0], ("no overdraft", Verdict::Checked { .. })),
         "{verdicts:?}"
     );
-    assert!(
-        matches!(verdicts[1].1, Verdict::Bounded { depth: 2, .. }),
-        "{verdicts:?}"
-    );
-    let Verdict::Refuted { trace } = &verdicts[2].1 else {
+    let Verdict::Refuted { trace } = &verdicts[1].1 else {
         panic!("{verdicts:?}")
     };
     let labels: Vec<_> = trace.iter().map(|(label, _)| label.as_str()).collect();
     assert_eq!(labels, ["init", "deposit(5)", "deposit(5)"]);
     assert!(
-        matches!(verdicts[3].1, Verdict::Sorry { .. }),
+        matches!(verdicts[2].1, Verdict::Sorry { .. }),
         "{verdicts:?}"
+    );
+    let steps = vault()
+        .by(decide())
+        .step_theorem("moves at most 5", |b, _, a| {
+            a.balance.abs_diff(b.balance) <= 5
+        })
+        .step_theorem("withdrawals never grow it", |b, label, a| {
+            !label.starts_with("withdraw") || a.balance < b.balance
+        })
+        .reachable("a full vault", |_, _, a| a.balance == 20)
+        .reachable("over the cap", |_, _, a| a.balance > 20);
+    let verdicts = steps.verify();
+    assert!(
+        matches!(verdicts[1].1, Verdict::Checked { .. }),
+        "{verdicts:?}"
+    );
+    assert!(
+        matches!(verdicts[2].1, Verdict::Checked { .. }),
+        "{verdicts:?}"
+    );
+    let Verdict::Reached { trace } = &verdicts[3].1 else {
+        panic!("{verdicts:?}")
+    };
+    assert_eq!(trace.len(), 5, "4 deposits of 5: {trace:?}");
+    assert!(
+        matches!(verdicts[4].1, Verdict::Unreachable { .. }),
+        "{verdicts:?}"
+    );
+
+    let shallow = vault().by(decide().depth(2));
+    let bounded = shallow.verify();
+    assert!(
+        matches!(bounded[0].1, Verdict::Bounded { depth: 2, .. }),
+        "{bounded:?}"
     );
 }
 
 #[test]
 fn exhausted_budget_is_inconclusive() {
-    let spec = Spec::new(Vault::default(), decide())
+    let spec = Spec::new(Vault::default())
         .action("deposit", [1], Vault::uncapped_deposit)
         .theorem("anything", |_| true)
         .by(decide().max_states(10));

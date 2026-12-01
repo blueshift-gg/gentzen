@@ -1,1 +1,3 @@
 /target
+# `cargo build-sbf` writes a deploy keypair next to each program
+/theorems/tests/fixtures/*-keypair.json
