@@ -103,8 +103,9 @@ fn dining_philosophers() -> Spec<Table<7>> {
         .reachable("philosopher 2 eats", |_, _, s| {
             s.philosophers[2] == Philosopher::Eating
         })
-        // Liveness: a philosopher whose step stays enabled eventually takes it.
-        .fair("step")
+        // Liveness: a step enabled again and again is eventually taken. Weak fairness (`.fair`)
+        // is not enough: a neighbour could take the fork back between philosopher 0's turns.
+        .strong_fair("step")
         .eventually("someone eats", |s| {
             s.philosophers.contains(&Philosopher::Eating)
         })
@@ -112,5 +113,10 @@ fn dining_philosophers() -> Spec<Table<7>> {
             "an eating philosopher puts the forks down",
             |s| s.philosophers[0] == Philosopher::Eating,
             |s| s.philosophers[0] == Philosopher::Thinking,
+        )
+        .leads_to(
+            "philosopher 0 never starves",
+            |s| s.philosophers[0] == Philosopher::HasFirstFork,
+            |s| s.philosophers[0] == Philosopher::Eating,
         )
 }

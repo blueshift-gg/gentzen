@@ -21,10 +21,11 @@ mod vault;
 mod solana;
 
 /// Moves `amt` from one balance to another, failing instead of overflowing.
-#[gentzen_macros::contract(
-    requires(amt <= from && to.checked_add(amt).is_some()),
-    ensures(|result| *result == Some((from - amt, to + amt))),
-)]
+// Total: no `requires`, since Kani checks it at every call. `ensures` covers both outcomes.
+#[gentzen_macros::contract(ensures(|result| match result {
+    Some((f, t)) => *f == from - amt && *t == to + amt,
+    None => amt > from || to.checked_add(amt).is_none(),
+}))]
 pub fn transfer(from: u64, to: u64, amt: u64) -> Option<(u64, u64)> {
     let from = from.checked_sub(amt)?;
     let to = to.checked_add(amt)?;

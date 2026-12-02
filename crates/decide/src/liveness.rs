@@ -64,10 +64,8 @@ pub(crate) fn check<S: State>(
         };
     }
     let inside = |i: usize| region.contains_key(&i);
-    for mut scc in components(&graph.edges, &order, inside) {
-        // States are numbered in BFS order, so the trace enters the cycle closest to `init`.
-        scc.sort_unstable();
-        if let Some(cycle) = fair_cycle(spec, &graph, &scc) {
+    for scc in components(&graph.edges, &order, inside) {
+        if let Some((scc, cycle)) = fair_component(spec, &graph, scc) {
             let mut steps = path(&graph, &region, scc[0]);
             let back = steps.len() - 1;
             steps.extend(cycle);
@@ -197,10 +195,68 @@ fn components(
     found
 }
 
+/// A fair cycle in `scc` or in a part of it, with the component it runs through. A strongly
+/// fair step enabled in a component but never taken inside starves every cycle through its
+/// states, so those states go and the rest splits into components again (Emerson–Lei).
+fn fair_component<S: State>(
+    spec: &Spec<S>,
+    graph: &Graph<S>,
+    scc: Vec<usize>,
+) -> Option<(Vec<usize>, Path)> {
+    // A work list, not recursion: pruning can nest once per strong step.
+    let mut work = vec![scc];
+    while let Some(mut scc) = work.pop() {
+        // States are numbered in BFS order, so the trace enters the cycle closest to `init`.
+        scc.sort_unstable();
+        let member = |i: usize| scc.binary_search(&i).is_ok();
+        let edges = || scc.iter().flat_map(|&i| graph.edges[i].iter());
+        // A lone state without a self-loop is no cycle; skipping it keeps acyclic regions linear.
+        if !edges().any(|(_, _, j)| member(*j)) {
+            continue;
+        }
+        let strong_steps = edges().map(|(step, _, _)| *step);
+        let mut strong: Vec<Step> = strong_steps.filter(|&s| spec.is_strongly_fair(s)).collect();
+        strong.sort_unstable();
+        strong.dedup();
+        let mut taken: Vec<Step> = edges()
+            .filter(|(step, _, j)| member(*j) && strong.binary_search(step).is_ok())
+            .map(|(step, _, _)| *step)
+            .collect();
+        taken.sort_unstable();
+        taken.dedup();
+        if taken.len() == strong.len() {
+            if let Some(cycle) = fair_cycle(spec, graph, &scc, &strong) {
+                return Some((scc, cycle));
+            }
+            continue;
+        }
+        let starving =
+            |s: &Step| strong.binary_search(s).is_ok() && taken.binary_search(s).is_err();
+        let enables_starving = |i: usize| graph.edges[i].iter().any(|(s, _, _)| starving(s));
+        let rest: Vec<usize> = scc
+            .iter()
+            .copied()
+            .filter(|&i| !enables_starving(i))
+            .collect();
+        if rest.is_empty() {
+            continue;
+        }
+        let inside = |i: usize| rest.binary_search(&i).is_ok();
+        work.extend(components(&graph.edges, &rest, inside));
+    }
+    None
+}
+
 /// A cycle through `scc` that is fair, starting and ending at `scc[0]`, or `None`.
 /// Weak fairness holds iff each fair step enabled in every state is taken inside, and each
-/// one enabled only somewhere passes a state where it is disabled.
-fn fair_cycle<S: State>(spec: &Spec<S>, graph: &Graph<S>, scc: &[usize]) -> Option<Path> {
+/// one enabled only somewhere passes a state where it is disabled. Each of the `strong` steps
+/// has an edge inside, and the cycle takes them all.
+fn fair_cycle<S: State>(
+    spec: &Spec<S>,
+    graph: &Graph<S>,
+    scc: &[usize],
+    strong: &[Step],
+) -> Option<Path> {
     let member = |i: usize| scc.binary_search(&i).is_ok();
     let internal = |i: usize| {
         let edges = graph.edges[i].iter().enumerate();
@@ -217,20 +273,26 @@ fn fair_cycle<S: State>(spec: &Spec<S>, graph: &Graph<S>, scc: &[usize]) -> Opti
     fair.sort_unstable();
     fair.dedup();
     let enabled = |i: usize, step: Step| graph.edges[i].iter().any(|(s, _, _)| *s == step);
+    let taking = |step: Step| {
+        scc.iter().find_map(|&i| {
+            let mut edges = internal(i);
+            let edge = edges.find(|(_, (s, _, _))| *s == step);
+            edge.map(|(edge, _)| (i, Some(edge)))
+        })
+    };
     // Waypoints: an edge to take, or a state to visit.
     let mut waypoints = vec![(start, Some(first))];
-    for step in fair {
+    for &step in strong {
+        waypoints.push(taking(step).expect("a strong step left in a component is taken inside"));
+    }
+    // A strong step taken above is also weakly fair.
+    for step in fair
+        .into_iter()
+        .filter(|step| strong.binary_search(step).is_err())
+    {
         match scc.iter().find(|&&i| !enabled(i, step)) {
             Some(&disabled) => waypoints.push((disabled, None)),
-            None => {
-                let taken = scc.iter().find_map(|&i| {
-                    let mut edges = internal(i);
-                    edges
-                        .find(|(_, (s, _, _))| *s == step)
-                        .map(|(edge, _)| (i, edge))
-                })?;
-                waypoints.push((taken.0, Some(taken.1)));
-            }
+            None => waypoints.push(taking(step)?),
         }
     }
     let mut cycle = Vec::new();

@@ -154,6 +154,54 @@ fn liveness_needs_fairness_and_finds_cycles_and_dead_ends() {
         matches!(fair[0].1, Verdict::Checked { states: 6 }),
         "{fair:?}"
     );
+    // `serve` only works at clock 0, so it is enabled again and again but never continuously:
+    // weak fairness may skip it forever, strong fairness may not.
+    let intermittent = |fairness: fn(Spec<Server>, &str) -> Spec<Server>| {
+        let serve = |s: &mut Server, (): ()| {
+            (s.pending && s.clock == 0)
+                .then(|| s.pending = false)
+                .ok_or(())
+        };
+        let spec = Spec::new(Server {
+            pending: true,
+            clock: 0,
+        })
+        .action("serve", [()], serve)
+        .action("tick", [()], |s: &mut Server, (): ()| {
+            s.clock = (s.clock + 1) % 3
+        })
+        .leads_to("every request is served", |s| s.pending, |s| !s.pending);
+        fairness(spec, "serve").by(decide())
+    };
+    let weak = intermittent(Spec::fair);
+    assert!(matches!(weak.verify()[0].1, Verdict::Refuted { .. }));
+    let strong = intermittent(Spec::strong_fair);
+    let strong = strong.verify();
+    assert!(matches!(strong[0].1, Verdict::Checked { .. }), "{strong:?}");
+    // Pruning keeps what survives: `escape` is only possible from A, so a run may visit A
+    // finitely often, then `spin` at B forever. A = 0, B = 1, goal = 2.
+    let pruned = Spec::new(0u8)
+        .action("move", [()], |s: &mut u8, (): ()| {
+            (*s < 2).then(|| *s = 1 - *s).ok_or(())
+        })
+        .action("escape", [()], |s: &mut u8, (): ()| {
+            (*s == 0).then(|| *s = 2).ok_or(())
+        })
+        .action("spin", [()], |s: &mut u8, (): ()| {
+            (*s == 1).then_some(()).ok_or(())
+        })
+        .strong_fair("escape")
+        .strong_fair("spin")
+        .eventually("reaches the goal", |s| *s == 2)
+        .by(decide());
+    let pruned = pruned.verify();
+    let Verdict::Refuted { trace } = &pruned[0].1 else {
+        panic!("{pruned:?}")
+    };
+    assert_eq!(
+        trace.last().map(|(label, _)| label.as_str()),
+        Some("spin(())  ↺ back to step 1")
+    );
     // Fairness goes by action, not by printed label: `spin(extra)` is not `spin`.
     let spin = Spec::new(false)
         .action("spin", [()], |_: &mut bool, (): ()| {})

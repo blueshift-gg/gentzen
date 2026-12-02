@@ -230,6 +230,8 @@ pub struct Spec<S> {
     trusting: Vec<String>,
     /// Indexes of the actions under weak fairness, added by `.fair(..)`.
     fair: Vec<usize>,
+    /// Indexes of the actions under strong fairness, added by `.strong_fair(..)`.
+    strong: Vec<usize>,
 }
 
 impl<S: Debug> Debug for Spec<S> {
@@ -250,6 +252,7 @@ impl<S: State> Spec<S> {
             tactic: None,
             trusting: Vec::new(),
             fair: Vec::new(),
+            strong: Vec::new(),
         }
     }
 
@@ -279,6 +282,11 @@ impl<S: State> Spec<S> {
     /// Whether `step` belongs to a `.fair(..)` action.
     pub fn is_fair(&self, step: Step) -> bool {
         self.fair.contains(&step.action)
+    }
+
+    /// Whether `step` belongs to a `.strong_fair(..)` action.
+    pub fn is_strongly_fair(&self, step: Step) -> bool {
+        self.strong.contains(&step.action)
     }
 
     /// The first `action_any`, which an exhaustive search cannot enumerate.
@@ -422,17 +430,32 @@ impl<S: State> Spec<S> {
     /// Weak fairness for each argument of `action`, like TLA+'s `\A i: WF(action(i))`: a step
     /// that stays enabled is eventually taken. Liveness theorems assume it.
     pub fn fair(mut self, action: &str) -> Self {
+        let fair = self.named("fair", action);
+        self.fair.extend(fair);
+        self
+    }
+
+    /// Strong fairness for each argument of `action`, like TLA+'s `\A i: SF(action(i))`: a step
+    /// enabled again and again, even if not continuously, is eventually taken. It can rule out
+    /// starvation where weak fairness cannot.
+    pub fn strong_fair(mut self, action: &str) -> Self {
+        let strong = self.named("strong_fair", action);
+        self.strong.extend(strong);
+        self
+    }
+
+    /// The indexes of the actions called `action`; panics if there are none.
+    fn named(&self, method: &str, action: &str) -> Vec<usize> {
         let named = self.actions.iter().enumerate();
-        let fair: Vec<usize> = named
+        let found: Vec<usize> = named
             .filter(|(_, listed)| listed.name == action)
             .map(|(at, _)| at)
             .collect();
         assert!(
-            !fair.is_empty(),
-            "`.fair(\"{action}\")` names no action; add the action first"
+            !found.is_empty(),
+            "`.{method}(\"{action}\")` names no action; add the action first"
         );
-        self.fair.extend(fair);
-        self
+        found
     }
 
     /// Checks every theorem with `tactic`, like Lean's `by`; `#[gentzen::theorem(by = ..)]` calls it.

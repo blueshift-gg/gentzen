@@ -114,6 +114,7 @@ fn vault_invariants() -> Spec<Vault> {
 | `.eventually(name, \|state\| ..)` | Every behavior from the start reaches such a state (TLA+ `<>p`); `decide` only |
 | `.leads_to(name, \|state\| p, \|state\| q)` | Whenever `p` holds, `q` follows (TLA+ `p ~> q`); `decide` only |
 | `.fair(action)` | Weak fairness for each argument of the action: a step that stays enabled is taken |
+| `.strong_fair(action)` | Strong fairness for each argument: a step enabled again and again is taken |
 | `.sorry(reason)` | Leaves the theorem before it unchecked on purpose; listed in the report |
 | `.refines(name, model, \|state\| ..)` | Every step maps to a step of the model `Spec`, or to no change |
 | `.trusting(what)` | Names what the actions rely on, shown with each verdict |
@@ -128,18 +129,20 @@ behavior: two states that compare equal are explored once.
 ```rust
 spec(Table::<7>::new())
     .action("step", 0..7, Table::step)
-    .fair("step")                          // each philosopher's enabled step is eventually taken
+    .strong_fair("step")                   // a step enabled again and again is eventually taken
     .eventually("someone eats", |s| s.philosophers.contains(&Eating))
-    .leads_to("an eating philosopher puts the forks down", |s| s.philosophers[0] == Eating,
-              |s| s.philosophers[0] == Thinking)
+    .leads_to("philosopher 0 never starves", |s| s.philosophers[0] == HasFirstFork,
+              |s| s.philosophers[0] == Eating)
 ```
 
 `decide` searches every reachable state, as TLC does, for a behavior that never gets there: a
 state where no action is enabled, or a fair cycle. The counterexample ends with `↺ back to
 step k`. Unlike plain TLA+, behaviors never stutter forever while an action is enabled; nothing
-else is fair unless `.fair(..)` says so, and an always-enabled no-op can loop forever.
-Without `.fair`, philosopher 2 can eat forever while philosopher 0 waits with the forks in hand. Weak fairness does not prevent starvation: "philosopher 0 eventually eats"
-is refuted, because a neighbour can keep taking a fork back between its turns.
+else is fair unless `.fair(..)` or `.strong_fair(..)` says so, and an always-enabled no-op can
+loop forever. With no fairness, philosopher 2 can eat forever while philosopher 0 waits with
+the forks in hand. Weak fairness (`.fair`) still lets philosopher 0 starve, because a neighbour
+can take the fork back between its turns: its step is enabled again and again but never
+continuously. Strong fairness forbids that, and the starvation theorem is checked.
 
 ### An invariant for every state, by induction
 
@@ -213,10 +216,10 @@ gentzen-macros = { path = "../gentzen/crates/macros" }   # compile-time only
 ```
 
 ```rust
-#[gentzen_macros::contract(
-    requires(amt <= from && to.checked_add(amt).is_some()),
-    ensures(|result| *result == Some((from - amt, to + amt))),
-)]
+#[gentzen_macros::contract(ensures(|result| match result {
+    Some((f, t)) => *f == from - amt && *t == to + amt,
+    None => amt > from || to.checked_add(amt).is_none(),
+}))]
 pub fn transfer(from: u64, to: u64, amt: u64) -> Option<(u64, u64)> { .. }
 
 /// Paying and paying back the same amount restores both balances.
@@ -224,9 +227,11 @@ pub fn transfer(from: u64, to: u64, amt: u64) -> Option<(u64, u64)> { .. }
 fn round_trip_restores(alice: u64, bob: u64, amt: u64) -> bool { .. }
 ```
 
-The contract is its own theorem with tactic `contract`. With `uses = transfer`, Kani replaces
-each call by the contract: it checks the call meets `requires` and assumes `ensures`, so large
-programs prove piece by piece. The proof row then also trusts "the contracts of transfer".
+The contract is its own theorem with tactic `contract`. Kani checks `requires` at every call of
+the fn, in every proof, so give one only to a fn that is wrong outside it; a total fn like
+`transfer` states both outcomes in `ensures`. With `uses = transfer`, Kani replaces each call
+by the contract: it assumes `ensures` instead of running the body, so large programs prove
+piece by piece. The proof row then also trusts "the contracts of transfer".
 Arguments must be owned `Arbitrary` values; `ensures` sees them and `result`. The attribute
 needs `gentzen-macros` as a normal dependency, but a normal build keeps only the fn: the
 generated theorem is `#[cfg(test)]` and the Kani clauses are `cfg_attr(kani, ..)`, so `gentzen`
@@ -373,7 +378,7 @@ kernel, gentzen trusts its tactics and says which ones in each row.
 | `decide` | Lean's `decide` by name, model checking in substance | A breadth-first search of a finite model, like TLA+'s TLC; reports `checked`, not `proved` |
 | `Spec`, `.action`, `.theorem` | TLA+ `Init`/`Next` and invariants | |
 | `.step_theorem` | TLA+ action properties | |
-| `.eventually`, `.leads_to`, `.fair` | TLA+ `<>`, `~>` and `WF` | Checked like TLC, on the finite model; no strong fairness |
+| `.eventually`, `.leads_to`, `.fair`, `.strong_fair` | TLA+ `<>`, `~>`, `WF` and `SF` | Checked like TLC, on the finite model |
 | `.refines` | TLA+ refinement (`Spec => Model!Spec` with stuttering) | Checked on the states `decide` reaches, not proved for all |
 | `#[gentzen::contract]`, `uses` | Verus/Prusti `requires`/`ensures`; Kani contracts | Proved by Kani; no proof certificate |
 | `.reachable` | Existential reachability of a step | Proved by a witness path; the start state alone never counts |
@@ -382,13 +387,13 @@ kernel, gentzen trusts its tactics and says which ones in each row.
 ## Limits
 
 - **No proof certificates.** Kani's SAT result is trusted; Lean's `bv_decide` re-checks an LRAT
-  certificate. A wrapper solver that emits and checks LRAT (CaDiCaL + cake_lpr) would close it.
-- **No Lean export.** Proving a theorem for every network size needs Lean or Verus; extracting
-  the code with Charon/Aeneas and leaving the theorem as `sorry` is the planned route.
+  certificate. Planned: CaDiCaL + cake_lpr behind `--certify` ([ROADMAP.md](ROADMAP.md)).
+- **No Lean export.** Proving a theorem for every network size needs Lean or Verus. Planned:
+  extract with Charon/Aeneas and report `sorry` until proved ([ROADMAP.md](ROADMAP.md)).
 - **No account or CPI model for proofs.** Solana programs are checked on an SVM (`decide`,
   `plausible`); Kani cannot run the SVM, so `bv_decide` and `induction` cover Rust models only.
-- **Liveness is checked on the finite model only**, under weak fairness. There is no strong
-  fairness yet, which starvation freedom usually needs, and `plausible` cannot check liveness.
+- **Liveness is checked on the finite model only**, under weak or strong fairness, and
+  `plausible` cannot check liveness.
 - **Induction is over reachable states only** (`by = induction`). There is no induction over
   structure or size: the Alpenglow theorems are sampled where Lean proves them for every network.
 - **`checked` is only as wide as its arguments.** A bug at an amount the model never lists is

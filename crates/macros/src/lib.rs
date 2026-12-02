@@ -176,13 +176,14 @@ pub fn theorem(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///
 /// ```ignore
 /// #[gentzen_macros::contract(
-///     requires(amt <= from && to.checked_add(amt).is_some()),
-///     ensures(|result| *result == Some((from - amt, to + amt))),
+///     requires(divisor != 0),
+///     ensures(|result| *result <= amount),
 /// )]
-/// pub fn transfer(from: u64, to: u64, amt: u64) -> Option<(u64, u64)> { .. }
+/// pub fn share(amount: u64, divisor: u64) -> u64 { amount / divisor }
 /// ```
 ///
-/// Arguments must be owned `Arbitrary` values; `ensures` sees them and `result`, typed for you.
+/// Kani checks `requires` at every call, in every proof: give it only to a fn that is wrong
+/// outside it. Arguments must be owned `Arbitrary` values; `ensures` sees them and `result`.
 #[proc_macro_attribute]
 pub fn contract(attr: TokenStream, item: TokenStream) -> TokenStream {
     match contract_impl(attr.into(), item.into()) {
