@@ -117,7 +117,7 @@ impl<S: State + Arbitrary, A: Arbitrary> Inductive<S, A> {
 }
 
 #[cfg(kani)]
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy)]
 enum Phase {
     Init,
     Step,

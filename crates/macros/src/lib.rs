@@ -29,6 +29,7 @@ use proc_macro_crate::{FoundCrate, crate_name};
 pub fn theorem(attr: TokenStream, item: TokenStream) -> TokenStream {
     let Settings {
         tactic,
+        uses,
         options,
         description,
     } = match settings(attr) {
@@ -104,11 +105,28 @@ pub fn theorem(attr: TokenStream, item: TokenStream) -> TokenStream {
         (true, _) => format!("|| {gentzen}::forall({name}).by({by})"),
         (false, _) => format!("|| {name}().by({by}).run()"),
     };
-    let kani = if matches!(named, "bv_decide" | "induction") {
-        "#[cfg_attr(kani, kani::proof)]"
+    if named == "contract" {
+        return error(
+            "a contract goes on the fn itself: `#[gentzen::contract(requires(..), ensures(..))]`",
+        );
+    }
+    let proves = matches!(named, "bv_decide" | "induction");
+    if !uses.is_empty() && !proves {
+        return error(
+            "`uses` swaps a fn for its proved contract in Kani proofs: `by = bv_decide` or `induction`",
+        );
+    }
+    // Kani replaces each call with the contract, which `cargo gentzen` names in the trust base.
+    let stubs: String = uses
+        .iter()
+        .map(|function| format!("#[cfg_attr(kani, kani::stub_verified({function}))]"))
+        .collect();
+    let kani = if proves {
+        format!("#[cfg_attr(kani, kani::proof)] {stubs}")
     } else {
-        ""
+        String::new()
     };
+    let uses = uses.join(", ");
     // Kani builds only what it proves, so theorems may use crates it cannot compile (an SVM, say).
     let gate = if kani.is_empty() {
         "#[cfg(not(kani))]"
@@ -135,7 +153,7 @@ pub fn theorem(attr: TokenStream, item: TokenStream) -> TokenStream {
     let test = format!(
         "#[test] {gate} {kani} {for_test} #[allow(non_snake_case)]
         fn __gentzen_theorem_{named}__{marked}() {{
-            {gentzen}::run_theorem(env!(\"CARGO_PKG_NAME\"), concat!(module_path!(), \"::{marked}\"), {doc}, {run})
+            {gentzen}::run_theorem(env!(\"CARGO_PKG_NAME\"), concat!(module_path!(), \"::{marked}\"), {doc}, {uses:?}, {run})
         }}"
     );
     let mut out: TokenStream = format!("{gate} #[cfg_attr(not(test), allow(dead_code))]")
@@ -148,6 +166,165 @@ pub fn theorem(attr: TokenStream, item: TokenStream) -> TokenStream {
     out.extend(kept.map(|(_, token)| token));
     out.extend(test.parse::<TokenStream>().expect("generated test parses"));
     out
+}
+
+/// States a function's contract and makes it a theorem with tactic `contract`: Kani proves
+/// that every input meeting `requires` gives a result meeting `ensures`; `cargo test` samples.
+///
+/// ```ignore
+/// #[gentzen::contract(
+///     requires(amt <= from && to.checked_add(amt).is_some()),
+///     ensures(|result| *result == Some((from - amt, to + amt))),
+/// )]
+/// pub fn transfer(from: u64, to: u64, amt: u64) -> Option<(u64, u64)> { .. }
+/// ```
+///
+/// Arguments must be owned `Arbitrary` values; `ensures` sees them and `result`, typed for you.
+#[proc_macro_attribute]
+pub fn contract(attr: TokenStream, item: TokenStream) -> TokenStream {
+    match contract_impl(attr.into(), item.into()) {
+        Ok(tokens) => tokens.into(),
+        Err(err) => err.to_compile_error().into(),
+    }
+}
+
+fn contract_impl(
+    attr: proc_macro2::TokenStream,
+    item: proc_macro2::TokenStream,
+) -> syn::Result<proc_macro2::TokenStream> {
+    use syn::parse::Parser;
+    let fail = |at: &dyn quote::ToTokens, message: &str| Err(syn::Error::new_spanned(at, message));
+    let clauses =
+        syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated.parse2(attr)?;
+    let mut function: syn::ItemFn = syn::parse2(item)?;
+    if !function.sig.generics.params.is_empty() {
+        return fail(
+            &function.sig.generics,
+            "a contract goes on a non-generic fn",
+        );
+    }
+    let returns: syn::Type = match &function.sig.output {
+        syn::ReturnType::Type(_, ty) => (**ty).clone(),
+        syn::ReturnType::Default => syn::parse_quote!(()),
+    };
+    let (mut requires, mut ensures) = (Vec::<syn::Expr>::new(), Vec::<syn::ExprClosure>::new());
+    for clause in &clauses {
+        let syn::Meta::List(list) = clause else {
+            return fail(clause, "expected `requires(..)` or `ensures(|result| ..)`");
+        };
+        if list.path.is_ident("requires") {
+            requires.push(syn::parse2(list.tokens.clone())?);
+        } else if list.path.is_ident("ensures") {
+            let mut closure: syn::ExprClosure = syn::parse2(list.tokens.clone())?;
+            if closure.inputs.len() != 1 {
+                return fail(&closure, "`ensures` takes one argument: `|result| ..`");
+            }
+            // Kani needs the closure typed; the signature already says what `result` is.
+            if !matches!(closure.inputs[0], syn::Pat::Type(_)) {
+                closure.inputs[0] = syn::Pat::Type(syn::PatType {
+                    attrs: Vec::new(),
+                    pat: Box::new(closure.inputs[0].clone()),
+                    colon_token: Default::default(),
+                    ty: syn::parse_quote!(&#returns),
+                });
+            }
+            ensures.push(closure);
+        } else {
+            return fail(clause, "expected `requires(..)` or `ensures(|result| ..)`");
+        }
+    }
+    if clauses.is_empty() {
+        return fail(
+            &function.sig,
+            "a contract needs `requires(..)` or `ensures(..)`",
+        );
+    }
+    if function.sig.inputs.is_empty() {
+        return fail(
+            &function.sig,
+            "a contract needs an argument to quantify over",
+        );
+    }
+    let mut args = Vec::new();
+    for input in &function.sig.inputs {
+        let syn::FnArg::Typed(typed) = input else {
+            return fail(input, "a contract goes on a free fn, not a method");
+        };
+        let syn::Pat::Ident(name) = &*typed.pat else {
+            return fail(typed, "contract arguments need plain names");
+        };
+        if matches!(*typed.ty, syn::Type::Reference(_)) {
+            return fail(
+                typed,
+                "contract arguments must be owned: no input can be generated for a reference",
+            );
+        }
+        args.push((name.ident.clone(), (*typed.ty).clone()));
+    }
+    let name = function.sig.ident.clone();
+    let gentzen: proc_macro2::TokenStream = gentzen_path().parse().expect("a path parses");
+    for clause in &requires {
+        function
+            .attrs
+            .push(syn::parse_quote!(#[cfg_attr(kani, kani::requires(#clause))]));
+    }
+    for clause in &ensures {
+        function
+            .attrs
+            .push(syn::parse_quote!(#[cfg_attr(kani, kani::ensures(#clause))]));
+    }
+    let docs: Vec<String> = function
+        .attrs
+        .iter()
+        .filter_map(|attr| match &attr.meta {
+            syn::Meta::NameValue(doc) if doc.path.is_ident("doc") => match &doc.value {
+                syn::Expr::Lit(syn::ExprLit {
+                    lit: syn::Lit::Str(text),
+                    ..
+                }) => Some(text.value()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    let doc = docs.join("\n");
+    let (names, types): (Vec<_>, Vec<_>) = args.into_iter().unzip();
+    // The theorem exists exactly when the fn does.
+    let cfgs: Vec<&syn::Attribute> = function
+        .attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident("cfg"))
+        .collect();
+    let test = quote::format_ident!("__gentzen_theorem_contract__{}", name);
+    let path = format!("::{name}");
+    Ok(quote::quote! {
+        #function
+
+        // The theorem name tells `cargo gentzen` the tactic, as `#[gentzen::theorem]` does.
+        #[cfg(test)]
+        #(#cfgs)*
+        #[test]
+        #[cfg_attr(kani, kani::proof_for_contract(#name))]
+        #[allow(non_snake_case)]
+        fn #test() {
+            // Kani checks the clauses itself on symbolic inputs, passed uncopied: a custom
+            // `Clone` could narrow them. The cover fails if `requires` admits no input.
+            #[cfg(kani)]
+            {
+                let _ = #name(#(kani::any::<#types>()),*);
+                kani::cover!(true, "assume admits at least one input");
+            }
+            #[cfg(not(kani))]
+            #gentzen::run_theorem(env!("CARGO_PKG_NAME"), concat!(module_path!(), #path), #doc, "", || {
+                #gentzen::forall(|#(#names: #types),*| {
+                    #gentzen::assume(true #(&& (#requires))*);
+                    let __gentzen_result = #name(#(::core::clone::Clone::clone(&#names)),*);
+                    true #(&& (#ensures)(&__gentzen_result))*
+                })
+                .by(#gentzen::contract())
+            })
+        }
+    })
 }
 
 /// Lets a type be a theorem argument: random values for `plausible`, symbolic ones under Kani.
@@ -255,6 +432,8 @@ fn gentzen_path() -> String {
 
 struct Settings {
     tactic: Option<String>,
+    /// Functions whose proved contract a Kani proof uses instead of their body.
+    uses: Vec<String>,
     /// `.key(value)` builder calls on the tactic.
     options: String,
     /// A string literal.
@@ -272,6 +451,7 @@ fn settings(attr: TokenStream) -> Result<Settings, &'static str> {
     }
     let mut settings = Settings {
         tactic: None,
+        uses: Vec::new(),
         options: String::new(),
         description: None,
     };
@@ -313,6 +493,12 @@ fn settings(attr: TokenStream) -> Result<Settings, &'static str> {
             }
             ("description", [TokenTree::Literal(_)]) => return Err("`description` is given twice"),
             ("description", _) => return Err("`description` takes a string literal"),
+            ("uses", [TokenTree::Ident(function)]) => settings.uses.push(function.to_string()),
+            ("uses", _) => {
+                return Err(
+                    "`uses` names one fn with a `#[gentzen::contract]`; repeat it for more",
+                );
+            }
             (key, value) => {
                 // `runs = 5, seed 3`: a comma then a bare word is a setting missing its `=`.
                 let missing_eq = value.windows(2).enumerate().any(|(at, pair)| match pair {

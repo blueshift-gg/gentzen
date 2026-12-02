@@ -29,12 +29,13 @@ thread_local! {
 
 /// Runs a `#[gentzen::theorem]` body: checking nothing, or panicking without a recorded
 /// failure, records an `error` so the report never shows a broken theorem as passing.
+/// `uses` names the contracts its Kani proof assumes instead of running their bodies.
 #[doc(hidden)]
-pub fn run_theorem(package: &str, path: &str, doc: &str, body: impl FnOnce()) {
+pub fn run_theorem(package: &str, path: &str, doc: &str, uses: &str, body: impl FnOnce()) {
     // Kani proofs record nothing; the guard is for `cargo test` runs.
     #[cfg(kani)]
     {
-        let _ = (package, path, doc);
+        let _ = (package, path, doc, uses);
         return body();
     }
     #[cfg(not(kani))]
@@ -53,6 +54,9 @@ pub fn run_theorem(package: &str, path: &str, doc: &str, body: impl FnOnce()) {
         let summary: Vec<&str> = lines.take_while(|line| !line.is_empty()).collect();
         if !summary.is_empty() {
             write("doc", &name, "", &summary.join(" "));
+        }
+        if !uses.is_empty() {
+            write("uses", &name, "", uses);
         }
         THEOREM.with(|theorem| theorem.replace(Some(name.clone())));
         let (recorded, failed) = RECORDED.with(Cell::get);

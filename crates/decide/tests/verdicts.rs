@@ -108,3 +108,73 @@ fn exhausted_budget_is_inconclusive() {
         "{verdicts:?}"
     );
 }
+
+/// A request that `serve` answers, while `tick` can run forever beside it.
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Default)]
+struct Server {
+    pending: bool,
+    clock: u8,
+}
+
+fn server() -> Spec<Server> {
+    let request = |s: &mut Server, (): ()| (!s.pending).then(|| s.pending = true).ok_or(());
+    let serve = |s: &mut Server, (): ()| s.pending.then(|| s.pending = false).ok_or(());
+    Spec::new(Server::default())
+        .action("request", [()], request)
+        .action("serve", [()], serve)
+        .action("tick", [()], |s: &mut Server, (): ()| {
+            s.clock = (s.clock + 1) % 3
+        })
+        .leads_to("every request is served", |s| s.pending, |s| !s.pending)
+        .by(decide())
+}
+
+#[test]
+fn liveness_needs_fairness_and_finds_cycles_and_dead_ends() {
+    // Unfair: `tick` forever while a request waits; the trace ends in a cycle.
+    let unfair = server();
+    let Verdict::Refuted { trace } = &unfair.verify()[0].1 else {
+        panic!("an unfair server never has to serve")
+    };
+    let labels: Vec<_> = trace.iter().map(|(label, _)| label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "init",
+            "request(())",
+            "tick(())",
+            "tick(())",
+            "tick(())  ↺ back to step 1"
+        ]
+    );
+    // `serve` stays enabled while a request waits, so weak fairness takes it.
+    let fair = server().fair("serve");
+    let fair = fair.verify();
+    assert!(
+        matches!(fair[0].1, Verdict::Checked { states: 6 }),
+        "{fair:?}"
+    );
+    // Fairness goes by action, not by printed label: `spin(extra)` is not `spin`.
+    let spin = Spec::new(false)
+        .action("spin", [()], |_: &mut bool, (): ()| {})
+        .action("spin(extra)", [()], |done: &mut bool, (): ()| *done = true)
+        .fair("spin")
+        .eventually("done", |done| *done)
+        .by(decide());
+    let spin = spin.verify();
+    assert!(matches!(spin[0].1, Verdict::Refuted { .. }), "{spin:?}");
+    // Counting stops at 2, short of 5.
+    let count = |n: &mut u8, (): ()| (*n < 2).then(|| *n += 1).ok_or(());
+    let stuck = Spec::new(0u8)
+        .action("count", [()], count)
+        .eventually("reaches 5", |n| *n == 5)
+        .by(decide());
+    let stuck = stuck.verify();
+    let Verdict::Refuted { trace } = &stuck[0].1 else {
+        panic!("{stuck:?}")
+    };
+    assert_eq!(
+        trace.last().map(|(label, _)| label.as_str()),
+        Some("count(())  ⏹ stops: no action is enabled")
+    );
+}

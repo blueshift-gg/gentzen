@@ -3,7 +3,7 @@
 pub use gentzen_core::*;
 pub use gentzen_decide::{Decide, decide};
 pub use gentzen_induction::{Induction, Inductive, induction, inductive};
-pub use gentzen_macros::{Arbitrary, theorem};
+pub use gentzen_macros::{Arbitrary, contract, theorem};
 pub use gentzen_plausible::{Plausible, plausible};
 
 /// Starts a spec from `init`; `#[gentzen::theorem(by = ..)]` names its tactic.
@@ -25,6 +25,28 @@ impl FnTactic for BvDecide {
     }
 
     // This is only the sampled run; cargo-gentzen labels the Kani proof as trusting Kani and CBMC.
+    fn trusts(&self) -> &'static str {
+        FnTactic::trusts(&plausible())
+    }
+
+    fn check<A: Arbitrary, C: Claim<A>>(&self, claim: &C) -> Verdict<A> {
+        FnTactic::check(&plausible(), claim)
+    }
+}
+
+/// The tactic of `#[gentzen::contract]`: Kani proves the contract; `cargo test` samples it.
+#[derive(Debug, Clone, Copy)]
+pub struct Contract;
+
+pub fn contract() -> Contract {
+    Contract
+}
+
+impl FnTactic for Contract {
+    fn name(&self) -> &'static str {
+        "contract"
+    }
+
     fn trusts(&self) -> &'static str {
         FnTactic::trusts(&plausible())
     }

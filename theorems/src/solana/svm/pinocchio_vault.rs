@@ -1,6 +1,7 @@
 //! The vault program (`theorems/programs/pinocchio-vault`) on a real SVM, with rent enforced.
 //! Run `scripts/build-programs.sh` after changing the program: these load `tests/fixtures/*.so`.
 
+use crate::lamports::{Lamports, Transfer, VAULT_RENT, WALLET, start, transfer};
 use gentzen::{Spec, spec};
 use gentzen_solana::{
     Account, AccountMeta, Accounts, Instruction, InstructionError, Pubkey, Svm, address,
@@ -8,13 +9,8 @@ use gentzen_solana::{
 };
 use pinocchio_vault::{DEPOSIT, WITHDRAW};
 
-/// `Rent::default().minimum_balance(0)` plus 10: rent lets a wallet spend only 10 lamports,
-/// which keeps the states `decide` must visit few.
-const WALLET: u64 = 890_880 + 10;
 /// Random walks draw any `u32` amount, so their wallets must afford many of them.
 const SOL: u64 = 1_000_000_000;
-/// `Rent::default().minimum_balance(32)`: the vault starts with its rent and nothing to withdraw.
-const VAULT_RENT: u64 = 1_113_600;
 
 fn call(program: Pubkey, tag: u8, amount: u32, accounts: Vec<AccountMeta>) -> Instruction {
     let mut data = vec![tag];
@@ -100,6 +96,19 @@ fn vault_spec(amounts: Option<&[u32]>, funds: u64) -> (Spec<Accounts>, [Pubkey; 
     (spec, keys)
 }
 
+/// The induction-proved lamport model (same start, same `transfer`) at the listed amounts:
+/// what `.refines` compares the program against.
+fn listed_lamport_model(amounts: &[u32]) -> Spec<Lamports> {
+    let transfers = amounts.iter().flat_map(|&n| {
+        [
+            Transfer::AliceDeposits(n),
+            Transfer::BobDeposits(n),
+            Transfer::AliceWithdraws(n),
+        ]
+    });
+    spec(start()).action("transfer", transfers.collect::<Vec<_>>(), transfer)
+}
+
 /// Only alice's signed withdrawal takes from her vault, and no order of calls mints or burns.
 #[gentzen::theorem(by = decide)]
 fn only_the_owner_withdraws() -> Spec<Accounts> {
@@ -115,6 +124,16 @@ fn only_the_owner_withdraws() -> Spec<Accounts> {
         let vault = s.get(&vault);
         vault.owner == program && vault.data == alice.to_bytes()
     })
+    // The program moves lamports only as the model does, which induction proves safe.
+    .refines(
+        "moves lamports like the model",
+        listed_lamport_model(&[1, 5]),
+        move |s| Lamports {
+            alice: s.get(&alice).lamports,
+            bob: s.get(&bob).lamports,
+            vault: s.get(&vault).lamports,
+        },
+    )
     // Every theorem above also holds if no call ever succeeds, e.g. with a stale .so.
     .reachable("alice can withdraw", |_, label, _| {
         label.starts_with("alice withdraws(")

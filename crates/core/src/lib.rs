@@ -100,14 +100,24 @@ pub enum Verdict<S> {
 }
 
 type StepFn<S> = Box<dyn Fn(&S, &str, &S) -> bool>;
+/// A property of one state.
+pub type Predicate<S> = dyn Fn(&S) -> bool;
+type StateFn<S> = Box<Predicate<S>>;
 
 enum Property<S> {
     /// Holds in every reachable state.
-    State(Box<dyn Fn(&S) -> bool>),
+    State(StateFn<S>),
     /// Holds for every step `(before, label, after)`.
     Step(StepFn<S>),
     /// Holds for at least one reachable step.
     Reachable(StepFn<S>),
+    /// `init` satisfies the first, and every step `(before, label, after)` the second.
+    Refines(StateFn<S>, StepFn<S>),
+    /// Every behavior from a `from` state (`None`: from `init`) reaches a `to` state.
+    LeadsTo {
+        from: Option<StateFn<S>>,
+        to: StateFn<S>,
+    },
 }
 
 pub struct Theorem<S> {
@@ -140,7 +150,20 @@ impl<S> Theorem<S> {
             {
                 Judged::Reaches
             }
-            Property::Reachable(_) => Judged::Holds,
+            Property::Refines(init, refines) => held(match step {
+                None => init(state),
+                Some((before, label)) => refines(before, label, state),
+            }),
+            Property::Reachable(_) | Property::LeadsTo { .. } => Judged::Holds,
+        }
+    }
+
+    /// A liveness theorem's `(from, to)`; `from` is `None` for `eventually`. Steps cannot
+    /// judge these: they need whole behaviors, so `judge` always says `Holds`.
+    pub fn liveness(&self) -> Option<(Option<&Predicate<S>>, &Predicate<S>)> {
+        match &self.property {
+            Property::LeadsTo { from, to } => Some((from.as_deref(), to.as_ref())),
+            _ => None,
         }
     }
 
@@ -179,7 +202,14 @@ where
 }
 
 /// Pushes every enabled `(label, next_state)` of one action.
-type AllSteps<S> = Box<dyn Fn(&S, &mut Vec<(String, S)>)>;
+type AllSteps<S> = Box<dyn Fn(&S, &mut Vec<(usize, String, S)>)>;
+
+/// Which action and listed argument a step is: its identity, unlike its printed label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Step {
+    pub action: usize,
+    pub arg: usize,
+}
 /// One step with a random argument, `None` if it is not enabled.
 type AnyStep<S> = Box<dyn Fn(&S) -> Option<(String, S)>>;
 
@@ -198,6 +228,8 @@ pub struct Spec<S> {
     tactic: Option<Box<dyn Tactic<S>>>,
     /// What the actions rely on, e.g. an SVM and its programs; added by `.trusting(..)`.
     trusting: Vec<String>,
+    /// Indexes of the actions under weak fairness, added by `.fair(..)`.
+    fair: Vec<usize>,
 }
 
 impl<S: Debug> Debug for Spec<S> {
@@ -217,6 +249,7 @@ impl<S: State> Spec<S> {
             theorems: Vec::new(),
             tactic: None,
             trusting: Vec::new(),
+            fair: Vec::new(),
         }
     }
 
@@ -224,16 +257,28 @@ impl<S: State> Spec<S> {
         &self.init
     }
 
-    /// Pushes every enabled `(label, next_state)` reachable from `state` in one action.
+    /// Pushes every enabled `(step, label, next_state)` reachable from `state` in one action.
     /// Panics on an `action_any`, whose arguments cannot be listed; check `unlisted()` first.
-    pub fn successors(&self, state: &S, out: &mut Vec<(String, S)>) {
-        for action in &self.actions {
-            let all = action
+    pub fn successors(&self, state: &S, out: &mut Vec<(Step, String, S)>) {
+        let mut listed = Vec::new();
+        for (action, steps) in self.actions.iter().enumerate() {
+            let all = steps
                 .all
                 .as_ref()
                 .expect("an `action_any` has no list of steps");
-            all(state, out);
+            all(state, &mut listed);
+            let step = |arg| Step { action, arg };
+            out.extend(
+                listed
+                    .drain(..)
+                    .map(|(arg, label, next)| (step(arg), label, next)),
+            );
         }
+    }
+
+    /// Whether `step` belongs to a `.fair(..)` action.
+    pub fn is_fair(&self, step: Step) -> bool {
+        self.fair.contains(&step.action)
     }
 
     /// The first `action_any`, which an exhaustive search cannot enumerate.
@@ -266,7 +311,10 @@ impl<S: State> Spec<S> {
         self.actions.push(Action {
             name: name.to_owned(),
             all: Some(Box::new(move |state, out| {
-                out.extend(listed.iter().filter_map(|arg| every(state, arg)));
+                let steps = listed.iter().enumerate();
+                out.extend(steps.filter_map(|(at, arg)| {
+                    every(state, arg).map(|(label, next)| (at, label, next))
+                }));
             })),
             any: Box::new(move |state| {
                 let arg =
@@ -316,6 +364,75 @@ impl<S: State> Spec<S> {
     /// the owner can withdraw at all; it guards the other theorems against holding vacuously.
     pub fn reachable(self, name: &str, wanted: impl Fn(&S, &str, &S) -> bool + 'static) -> Self {
         self.push_theorem(name, Property::Reachable(Box::new(wanted)))
+    }
+
+    /// States that this spec refines `model` under `abstraction`: the start maps to the model's
+    /// start, and every step maps to a model step or to no change (stuttering). A state
+    /// invariant proved of the model, e.g. by induction, then holds of every state checked here;
+    /// liveness, `reachable` and step theorems do not carry over.
+    pub fn refines<M: State>(
+        self,
+        name: &str,
+        model: Spec<M>,
+        abstraction: impl Fn(&S) -> M + 'static,
+    ) -> Self {
+        if let Some(action) = model.unlisted() {
+            panic!("`.refines` lists the model's steps, but `{action}` takes any value");
+        }
+        let model = Rc::new(model);
+        let abstraction = Rc::new(abstraction);
+        let (start, to_model) = (Rc::clone(&model), Rc::clone(&abstraction));
+        let init = move |state: &S| to_model(state) == *start.init();
+        let step = move |before: &S, _: &str, after: &S| {
+            let (from, to) = (abstraction(before), abstraction(after));
+            from == to || {
+                let mut steps = Vec::new();
+                model.successors(&from, &mut steps);
+                steps.iter().any(|(_, _, next)| *next == to)
+            }
+        };
+        self.push_theorem(name, Property::Refines(Box::new(init), Box::new(step)))
+    }
+
+    /// States that every behavior eventually reaches a `to` state (TLA+ `<>to`). Behaviors never
+    /// stop while an action is enabled; add `.fair(..)` for more. Only `decide` checks it.
+    pub fn eventually(self, name: &str, to: impl Fn(&S) -> bool + 'static) -> Self {
+        let property = Property::LeadsTo {
+            from: None,
+            to: Box::new(to),
+        };
+        self.push_theorem(name, property)
+    }
+
+    /// States that from every reachable `from` state, every behavior reaches a `to` state
+    /// (TLA+ `from ~> to`), e.g. a request is always served. Only `decide` checks it.
+    pub fn leads_to(
+        self,
+        name: &str,
+        from: impl Fn(&S) -> bool + 'static,
+        to: impl Fn(&S) -> bool + 'static,
+    ) -> Self {
+        let property = Property::LeadsTo {
+            from: Some(Box::new(from)),
+            to: Box::new(to),
+        };
+        self.push_theorem(name, property)
+    }
+
+    /// Weak fairness for each argument of `action`, like TLA+'s `\A i: WF(action(i))`: a step
+    /// that stays enabled is eventually taken. Liveness theorems assume it.
+    pub fn fair(mut self, action: &str) -> Self {
+        let named = self.actions.iter().enumerate();
+        let fair: Vec<usize> = named
+            .filter(|(_, listed)| listed.name == action)
+            .map(|(at, _)| at)
+            .collect();
+        assert!(
+            !fair.is_empty(),
+            "`.fair(\"{action}\")` names no action; add the action first"
+        );
+        self.fair.extend(fair);
+        self
     }
 
     /// Checks every theorem with `tactic`, like Lean's `by`; `#[gentzen::theorem(by = ..)]` calls it.

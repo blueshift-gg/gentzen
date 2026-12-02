@@ -1,4 +1,7 @@
 //! `decide`: breadth-first search over every reachable state, like Lean's `decide`.
+//! Liveness theorems search the whole state graph instead; see `liveness`.
+
+mod liveness;
 
 use std::collections::HashMap;
 
@@ -46,6 +49,13 @@ impl<S: State> Tactic<S> for Decide {
                 "decide tries every listed argument, but `{action}` takes any value; use `by = plausible`"
             );
         }
+        if let Some((from, to)) = theorem.liveness() {
+            assert!(
+                self.depth.is_none(),
+                "liveness needs every reachable state; drop `depth`"
+            );
+            return liveness::check(spec, from, to, self.max_states);
+        }
         let init = spec.init();
         if theorem.judge(None, init) == Judged::Breaks {
             return Verdict::Refuted {
@@ -71,7 +81,7 @@ impl<S: State> Tactic<S> for Decide {
             // Every step is checked, also into a state seen before: step theorems judge the move.
             for state in &frontier {
                 spec.successors(state, &mut successors);
-                for (label, succ) in successors.drain(..) {
+                for (_, label, succ) in successors.drain(..) {
                     let judged = theorem.judge(Some((state, label.as_str())), &succ);
                     if judged != Judged::Holds {
                         let mut trace = trace(&parents, state);

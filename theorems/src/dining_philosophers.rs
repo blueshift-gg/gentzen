@@ -103,4 +103,14 @@ fn dining_philosophers() -> Spec<Table<7>> {
         .reachable("philosopher 2 eats", |_, _, s| {
             s.philosophers[2] == Philosopher::Eating
         })
+        // Liveness: a philosopher whose step stays enabled eventually takes it.
+        .fair("step")
+        .eventually("someone eats", |s| {
+            s.philosophers.contains(&Philosopher::Eating)
+        })
+        .leads_to(
+            "an eating philosopher puts the forks down",
+            |s| s.philosophers[0] == Philosopher::Eating,
+            |s| s.philosophers[0] == Philosopher::Thinking,
+        )
 }

@@ -11,6 +11,19 @@ fn transfer_conserves(from: u64, to: u64, amt: u64) -> bool {
     transfer(from, to, amt).is_none_or(|(f, t)| f as u128 + t as u128 == from as u128 + to as u128)
 }
 
+/// Paying and paying back the same amount restores both balances.
+///
+/// `uses = transfer`: Kani reasons from `transfer`'s proved contract, not its body.
+#[gentzen::theorem(by = bv_decide, uses = transfer)]
+fn round_trip_restores(alice: u64, bob: u64, amt: u64) -> bool {
+    // The contract's precondition, which every call must meet.
+    assume(amt <= alice && bob.checked_add(amt).is_some());
+    let Some((alice_after, bob_after)) = transfer(alice, bob, amt) else {
+        return false;
+    };
+    transfer(bob_after, alice_after, amt) == Some((bob, alice))
+}
+
 /// A fee of at most 100% never exceeds the amount it is charged on.
 // Sampled, not proved: Kani times out on the 64-bit division (u128, u64 and kissat all >120s).
 #[gentzen::theorem(by = plausible)]

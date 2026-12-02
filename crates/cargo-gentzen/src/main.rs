@@ -34,14 +34,17 @@ const KANI_INSTALL: &str = "cargo install --locked kani-verifier && cargo kani s
 /// Kani proof rows; like every passing row, they name what they trust.
 const KANI_PROOF: &str = "a hand-written Kani proof; trusts Kani and CBMC";
 const BV_DECIDE_PROOF: &str = "all inputs (Kani); trusts Kani and CBMC";
-const INDUCTION_PROOF: &str =
-    "every reachable state, by induction (Kani); trusts Kani, CBMC and the state's `Arbitrary`";
-/// Must match gentzen-induction's assertions: base-case failures, and an `Inductive` without
-/// theorems. Any other failure of an induction proof is in the step.
-const AT_INIT: &str = "fails at init";
+const CONTRACT_PROOF: &str =
+    "every input meeting `requires` meets `ensures` (Kani); trusts Kani and CBMC";
+const INDUCTION_PROOF: &str = "every reachable state, by induction (Kani); trusts Kani, CBMC and the `Arbitrary` of state and action";
+/// Must match gentzen-induction's assertions; any other failed check is a panic.
 const NO_THEOREM: &str = "states no theorem";
+const AT_INIT: &str = "fails at init";
+const NOT_INDUCTIVE: &str = "is not inductive";
+/// How to see the input of a refuted Kani proof.
+const PLAYBACK: &str = "rerun `cargo kani --tests --harness <name> -Z function-contracts -Z stubbing -Z concrete-playback --concrete-playback=print` for the input";
 /// Tactics whose theorems are Kani proofs; must match the macro's `kani::proof` tactics.
-const KANI_TACTICS: [&str; 2] = ["bv_decide", "induction"];
+const KANI_TACTICS: [&str; 3] = ["bv_decide", "induction", "contract"];
 
 /// One theorem's verdict. Statuses are the strings gentzen-core's `report.rs` records.
 #[derive(Debug)]
@@ -53,6 +56,8 @@ struct Entry {
     detail: String,
     /// Recorded more than once (same test name in several binaries, or several `forall` in one test).
     ambiguous: bool,
+    /// Contracts the theorem's Kani proof uses in place of their fns (`uses = ..`).
+    uses: String,
 }
 
 /// Must match gentzen-core's `failing`, plus `vacuous`, which only Kani reports.
@@ -86,6 +91,7 @@ fn merge(
         tactic: tactic.to_owned(),
         detail: detail.to_owned(),
         ambiguous: false,
+        uses: String::new(),
     };
     match report.get_mut(name) {
         None => {
@@ -370,17 +376,18 @@ fn run_tests(
             return false;
         }
     };
+    let mut uses = BTreeMap::new();
     for line in recorded.lines() {
         // `status \t name \t tactic \t detail`, as gentzen-core's `write` records it.
         let mut fields = line.splitn(4, '\t');
         if let (Some(status), Some(name), Some(tactic), Some(detail)) =
             (fields.next(), fields.next(), fields.next(), fields.next())
         {
-            if status == "doc" {
-                docs.insert(name.to_owned(), detail.to_owned());
-                continue;
+            match status {
+                "doc" => drop(docs.insert(name.to_owned(), detail.to_owned())),
+                "uses" => drop(uses.insert(name.to_owned(), detail.to_owned())),
+                _ => merge(report, name, status, tactic, detail),
             }
-            merge(report, name, status, tactic, detail);
         } else {
             // Only a gentzen-core with another verdict format writes fewer fields.
             println!(
@@ -388,6 +395,15 @@ fn run_tests(
                 red("✗")
             );
             return false;
+        }
+    }
+    // `uses` lines come before the verdicts they belong to.
+    // An `Inductive`'s rows are `name: theorem`; its `uses` covers each.
+    for (name, contracts) in uses {
+        let theorem = format!("{name}: ");
+        let rows = report.iter_mut();
+        for (_, entry) in rows.filter(|(row, _)| **row == name || row.starts_with(&theorem)) {
+            entry.uses.clone_from(&contracts);
         }
     }
     let _ = std::fs::remove_dir_all(&dir);
@@ -438,7 +454,9 @@ fn run_kani_package(
     report: &mut BTreeMap<String, Entry>,
 ) -> bool {
     let mut cmd = Command::new("cargo");
+    // Contracts and `uses` (stub_verified) need these; they change nothing for other proofs.
     cmd.args(["kani", "--tests", "-p", package]);
+    cmd.args(["-Z", "function-contracts", "-Z", "stubbing"]);
     if timeout_secs > 0 {
         // Kani 0.68 keeps `--harness-timeout` behind its unstable-options gate.
         cmd.args([
@@ -511,15 +529,35 @@ fn merge_kani(
         .iter_mut()
         .filter(|(row, _)| *row == name || (induction && row.starts_with(&theorem)))
         .peekable();
-    if status != "proved" || rows.peek().is_none() {
+    if rows.peek().is_none() {
         return merge(report, name, status, tactic, detail);
+    }
+    if status != "proved" {
+        // Under `uses`, a failure may be a contract too weak for the proof, not a real bug.
+        let uses = rows.find_map(|(_, row)| (!row.uses.is_empty()).then(|| row.uses.clone()));
+        let detail = match uses {
+            Some(uses) => format!(
+                "{detail}; proved against the contracts of {uses}, not their bodies: a contract too weak also fails here"
+            ),
+            None => detail.to_owned(),
+        };
+        return merge(report, name, status, tactic, &detail);
     }
     for (_, existing) in rows {
         if !existing.ambiguous && existing.status == "sampled" {
+            // A proof that assumed contracts is only as good as their own proofs.
+            let detail = match existing.uses.as_str() {
+                "" => detail.to_owned(),
+                uses => format!("{detail}, and the contracts of {uses} (see their own rows)"),
+            };
             (existing.status, existing.tactic, existing.detail) =
-                (status.to_owned(), tactic.to_owned(), detail.to_owned());
+                (status.to_owned(), tactic.to_owned(), detail);
         }
     }
+}
+
+fn tactic_of<'a>(marked: &'a Option<(&str, String)>) -> &'a str {
+    marked.as_ref().map_or("", |(tactic, _)| tactic)
 }
 
 /// A theorem's test or harness name `path::<marker><tactic>__fn` as `(tactic, path::fn)`.
@@ -534,34 +572,59 @@ fn split_marked(name: &str) -> Option<(&str, String)> {
     Some((tactic, shown))
 }
 
+/// An induction proof's failed checks as `(status, detail)`, the most basic failure first.
+fn induction_failure(failed: &[&str]) -> (&'static str, String) {
+    let find = |what: &str| failed.iter().find(|check| check.contains(what));
+    if let Some(check) = find(NO_THEOREM) {
+        return ("error", format!("{check}: add a `.theorem(..)`"));
+    }
+    if let Some(check) = find(AT_INIT) {
+        return (
+            "refuted",
+            format!("{check} (theorems numbered in the order stated)"),
+        );
+    }
+    // A counterexample to induction need not be reachable; then the theorems are too weak.
+    let explained = match find(NOT_INDUCTIVE) {
+        Some(check) => format!(
+            "{check} (theorems numbered in the order stated): counterexample to induction, a step from a state where all theorems hold breaks it; if that state is unreachable, strengthen the theorems"
+        ),
+        None => format!(
+            "{}: a panic in the step, or in a theorem evaluated at init or on any state",
+            failed[0]
+        ),
+    };
+    (
+        "refuted",
+        format!("{explained}. Find the state: {PLAYBACK}"),
+    )
+}
+
 /// Reads Kani's per-harness results as `(harness, tactic, status, detail)`.
 fn parse_kani(text: &str) -> Vec<(String, String, &'static str, String)> {
     let mut results = Vec::new();
-    let (mut harness, mut status, mut vacuous, mut real_failure, mut covered, mut at_init) =
-        (None, "", false, false, false, false);
-    // The first failed check, e.g. "theorem 2 is not inductive"; it names an induction failure.
-    let mut failed = None;
+    let (mut harness, mut status, mut vacuous, mut covered) = (None, "", false, false);
+    // Failed checks, e.g. "theorem 2 is not inductive"; they explain an induction failure.
+    let mut failed = Vec::new();
     for line in text.lines().map(str::trim) {
         if let Some(name) = line
             .strip_prefix("Checking harness ")
             .and_then(|rest| rest.strip_suffix("..."))
         {
-            (harness, vacuous, real_failure, covered, at_init) =
-                (Some(name), false, false, false, false);
-            failed = None;
+            (harness, vacuous, covered) = (Some(name), false, false);
+            failed.clear();
         } else if let Some(check) = line.strip_prefix("- Status: ") {
             status = check;
         } else if line.contains(KANI_COVER) {
             covered = true;
             // Kani reports UNREACHABLE (or UNSATISFIABLE) when `assume` excludes every input.
             vacuous |= status != "SATISFIED";
-        } else if let Some(check) = line.strip_prefix("Failed Checks:")
-            && !line.contains("unwinding assertion")
-            && !line.contains("unsupported")
+        } else if let Some(check) = line
+            .strip_prefix("Failed Checks:")
+            .filter(|_| !line.contains("unwinding assertion") && !line.contains("unsupported"))
         {
-            real_failure = true;
-            at_init |= line.contains(AT_INIT) || line.contains(NO_THEOREM);
-            failed.get_or_insert(check.trim().trim_matches('"'));
+            // Kani quotes assertion messages, not built-in checks like overflow.
+            failed.push(check.trim().trim_matches('"'));
         } else if let Some(result) = line.strip_prefix("VERIFICATION:- ") {
             let Some(harness) = harness.take() else {
                 continue;
@@ -571,30 +634,29 @@ fn parse_kani(text: &str) -> Vec<(String, String, &'static str, String)> {
             let induction = marked
                 .as_ref()
                 .is_some_and(|(tactic, _)| *tactic == "induction");
+            let real_failure = !failed.is_empty();
+            if induction && !result.starts_with("SUCCESSFUL") && real_failure {
+                let (status, detail) = induction_failure(&failed);
+                let (_, shown) = marked.expect("an induction harness is a theorem");
+                results.push((shown, "induction".to_owned(), status, detail));
+                continue;
+            }
             let verdict = match (result.starts_with("SUCCESSFUL"), vacuous, real_failure) {
                 // Every theorem's `forall(..).by(..)` or `inductive(..).by(..)` runs the cover; a hand-written proof has none.
                 (true, _, _) if !covered && theorem => ("error", NO_TACTIC_RAN),
                 (true, _, _) if !covered => ("proved", KANI_PROOF),
                 (true, false, _) if induction => ("proved", INDUCTION_PROOF),
+                (true, false, _) if tactic_of(&marked) == "contract" => ("proved", CONTRACT_PROOF),
                 (true, false, _) => ("proved", BV_DECIDE_PROOF),
                 (true, true, _) if induction => (
                     "vacuous",
                     "no step is enabled from any state where the theorems hold",
                 ),
-                (true, true, _) => ("vacuous", "`assume` excludes every input"),
-                (false, _, true) if induction && failed.is_some_and(|f| f.contains(NO_THEOREM)) => {
-                    ("error", "an `Inductive` needs at least one `.theorem(..)`")
+                (true, true, _) if tactic_of(&marked) == "contract" => {
+                    ("vacuous", "no input meets `requires`")
                 }
-                (false, _, true) if induction && at_init => ("refuted", "before any step"),
-                // A counterexample to induction need not be reachable; then the theorems are too weak.
-                (false, _, true) if induction => (
-                    "refuted",
-                    "counterexample to induction: from a state where all theorems hold, a step breaks it or panics; if that state is unreachable, strengthen the theorems. Find it: rerun `cargo kani --tests --harness <name> -Z concrete-playback --concrete-playback=print`",
-                ),
-                (false, _, true) => (
-                    "refuted",
-                    "rerun `cargo kani --tests --harness <name> -Z concrete-playback --concrete-playback=print` for the input",
-                ),
+                (true, true, _) => ("vacuous", "`assume` excludes every input"),
+                (false, _, true) => ("refuted", PLAYBACK),
                 (false, _, false) => (
                     "inconclusive",
                     "Kani hit loop unwinding or an unsupported construct",
@@ -602,11 +664,9 @@ fn parse_kani(text: &str) -> Vec<(String, String, &'static str, String)> {
             };
             // Hand-written Kani proofs keep their own name, under the tactic `kani`.
             let (tactic, shown) = marked.unwrap_or(("kani", harness.to_owned()));
-            // An induction failure leads with Kani's check, which numbers the theorem.
-            let detail = match failed {
-                Some(check) if induction && real_failure && verdict.0 != "error" => {
-                    format!("{check}: {}", verdict.1)
-                }
+            // A refutation leads with the check Kani saw fail, e.g. an `ensures` clause.
+            let detail = match (verdict.0, failed.first()) {
+                ("refuted", Some(check)) => format!("{check}: {}", verdict.1),
                 _ => verdict.1.to_owned(),
             };
             results.push((shown, tactic.to_owned(), verdict.0, detail));
@@ -771,10 +831,14 @@ mod tests {
                    Checking harness __gentzen_theorem_induction__weak_one...\n\
                    Failed Checks: attempt to add with overflow\n\
                    VERIFICATION:- FAILED\n\
+                   Checking harness __gentzen_theorem_induction__too_weak...\n\
+                   Failed Checks: \"theorem 2 is not inductive\"\n\
+                   VERIFICATION:- FAILED\n\
                    Checking harness __gentzen_theorem_induction__broken_at_init...\n\
                    Failed Checks: theorem 2 fails at init\n\
                    VERIFICATION:- FAILED\n\
                    Checking harness __gentzen_theorem_induction__no_theorems...\n\
+                   Failed Checks: attempt to add with overflow\n\
                    Failed Checks: an `Inductive` states no theorem\n\
                    VERIFICATION:- FAILED\n\
                    Checking harness unwound_one...\n\
@@ -796,15 +860,22 @@ mod tests {
             ("hand_written", "kani", "proved"),
             ("broken_one", "kani", "refuted"),
             ("weak_one", "induction", "refuted"),
+            ("too_weak", "induction", "refuted"),
             ("broken_at_init", "induction", "refuted"),
             ("no_theorems", "induction", "error"),
             ("unwound_one", "kani", "inconclusive"),
             ("slow_one", "kani", "inconclusive"),
         ];
         assert_eq!(statuses, expected);
-        assert!(results[5].3.contains("counterexample to induction"));
-        assert!(results[6].3.starts_with("theorem 2 fails at init"));
-        assert!(results[9].3.contains("timed out"));
+        assert!(
+            results[5]
+                .3
+                .starts_with("attempt to add with overflow: a panic")
+        );
+        assert!(results[6].3.starts_with("theorem 2 is not inductive"));
+        assert!(results[6].3.contains("strengthen"));
+        assert!(results[7].3.starts_with("theorem 2 fails at init"));
+        assert!(results[10].3.contains("timed out"));
     }
 
     #[test]

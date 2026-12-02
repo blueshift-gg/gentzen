@@ -120,6 +120,11 @@ impl<S: State> Tactic<S> for Plausible {
     }
 
     fn check(&self, spec: &Spec<S>, theorem: &Theorem<S>) -> Verdict<S> {
+        // A finite walk never shows that something is never reached.
+        assert!(
+            theorem.liveness().is_none(),
+            "liveness needs whole behaviors; check it with `by = decide`"
+        );
         let walks = RefCell::new(Walks {
             runs: 0,
             moved: 0,
