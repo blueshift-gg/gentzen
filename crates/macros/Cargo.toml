@@ -15,5 +15,5 @@ workspace = true
 [dependencies]
 proc-macro-crate = "3.4"
 quote = "1"
-syn = "2"
+syn = { version = "2", features = ["full"] }
 proc-macro2 = "1"

@@ -34,11 +34,15 @@ The crates are not published yet; depend on a checkout by path.
 gentzen = { path = "../gentzen/crates/gentzen" }
 # Only for theorems about Solana programs:
 gentzen-solana = { path = "../gentzen/crates/solana" }
+
+# Theorems and contracts mark Kani-only code with `cfg(kani)`; declare it to avoid a warning.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
 ```
 
 ```sh
 cargo install --path crates/cargo-gentzen                    # the `cargo gentzen` command
-cargo install --locked kani-verifier && cargo kani setup     # only for `bv_decide` and `induction` proofs
+cargo install --locked kani-verifier && cargo kani setup     # only for `bv_decide`, `induction` and `contract` proofs
 cargo gentzen doctor                                         # checks that Kani can run here
 ```
 
@@ -203,12 +207,16 @@ A refuted refinement shows the program step the model does not allow.
 A contract states what a function needs and promises. Kani proves it once, and other proofs
 can use the contract instead of the body:
 
+```toml
+[dependencies]
+gentzen-macros = { path = "../gentzen/crates/macros" }   # compile-time only
+```
+
 ```rust
-// `cfg_attr(test, ..)`: gentzen stays a dev-dependency; `cargo kani --tests` sets `test` too.
-#[cfg_attr(test, gentzen::contract(
+#[gentzen_macros::contract(
     requires(amt <= from && to.checked_add(amt).is_some()),
     ensures(|result| *result == Some((from - amt, to + amt))),
-))]
+)]
 pub fn transfer(from: u64, to: u64, amt: u64) -> Option<(u64, u64)> { .. }
 
 /// Paying and paying back the same amount restores both balances.
@@ -219,7 +227,10 @@ fn round_trip_restores(alice: u64, bob: u64, amt: u64) -> bool { .. }
 The contract is its own theorem with tactic `contract`. With `uses = transfer`, Kani replaces
 each call by the contract: it checks the call meets `requires` and assumes `ensures`, so large
 programs prove piece by piece. The proof row then also trusts "the contracts of transfer".
-Arguments must be owned `Arbitrary` values; `ensures` sees them and `result`.
+Arguments must be owned `Arbitrary` values; `ensures` sees them and `result`. The attribute
+needs `gentzen-macros` as a normal dependency, but a normal build keeps only the fn: the
+generated theorem is `#[cfg(test)]` and the Kani clauses are `cfg_attr(kani, ..)`, so `gentzen`
+stays a dev-dependency.
 
 ## Tactics
 

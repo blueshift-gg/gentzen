@@ -171,8 +171,11 @@ pub fn theorem(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// States a function's contract and makes it a theorem with tactic `contract`: Kani proves
 /// that every input meeting `requires` gives a result meeting `ensures`; `cargo test` samples.
 ///
+/// On production code, depend on `gentzen-macros` (compile-time only) and write
+/// `#[gentzen_macros::contract(..)]`; a normal build keeps only the fn.
+///
 /// ```ignore
-/// #[gentzen::contract(
+/// #[gentzen_macros::contract(
 ///     requires(amt <= from && to.checked_add(amt).is_some()),
 ///     ensures(|result| *result == Some((from - amt, to + amt))),
 /// )]

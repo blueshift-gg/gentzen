@@ -21,11 +21,10 @@ mod vault;
 mod solana;
 
 /// Moves `amt` from one balance to another, failing instead of overflowing.
-// `cfg_attr(test, ..)`: gentzen stays a dev-dependency; `cargo kani --tests` sets `test` too.
-#[cfg_attr(test, gentzen::contract(
+#[gentzen_macros::contract(
     requires(amt <= from && to.checked_add(amt).is_some()),
     ensures(|result| *result == Some((from - amt, to + amt))),
-))]
+)]
 pub fn transfer(from: u64, to: u64, amt: u64) -> Option<(u64, u64)> {
     let from = from.checked_sub(amt)?;
     let to = to.checked_add(amt)?;
