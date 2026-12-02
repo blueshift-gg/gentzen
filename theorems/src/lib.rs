@@ -3,6 +3,8 @@
 //! Regression tests of each tactic's own verdicts live in that tactic's crate.
 
 #[cfg(test)]
+mod dining_philosophers;
+#[cfg(test)]
 mod payments;
 #[cfg(test)]
 mod peterson;

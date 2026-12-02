@@ -1,6 +1,6 @@
 //! Two-phase commit: a coordinator and resource managers agree to commit or abort.
 
-use gentzen::{Spec, check};
+use gentzen::{Spec, spec};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Rm {
@@ -57,7 +57,7 @@ fn two_phase_commit_is_atomic() -> Spec<TwoPhase> {
         decision: None,
         rms: [Rm::Working; 3],
     };
-    check(start)
+    spec(start)
         .action("prepare", [0, 1, 2], |s, i| {
             s.rm(i, Rm::Working, Rm::Prepared)
         })

@@ -1132,6 +1132,7 @@ version = "0.1.0"
 dependencies = [
  "gentzen-core",
  "gentzen-decide",
+ "gentzen-induction",
  "gentzen-macros",
  "gentzen-plausible",
 ]
@@ -1148,6 +1149,14 @@ name = "gentzen-decide"
 version = "0.1.0"
 dependencies = [
  "gentzen-core",
+]
+
+[[package]]
+name = "gentzen-induction"
+version = "0.1.0"
+dependencies = [
+ "gentzen-core",
+ "gentzen-plausible",
 ]
 
 [[package]]

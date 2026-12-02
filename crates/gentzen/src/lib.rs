@@ -2,11 +2,12 @@
 
 pub use gentzen_core::*;
 pub use gentzen_decide::{Decide, decide};
+pub use gentzen_induction::{Induction, Inductive, induction, inductive};
 pub use gentzen_macros::{Arbitrary, theorem};
 pub use gentzen_plausible::{Plausible, plausible};
 
 /// Starts a spec from `init`; `#[gentzen::theorem(by = ..)]` names its tactic.
-pub fn check<S: State>(init: S) -> Spec<S> {
+pub fn spec<S: State>(init: S) -> Spec<S> {
     Spec::new(init)
 }
 

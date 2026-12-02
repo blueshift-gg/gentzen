@@ -2,7 +2,7 @@
 //! order. Proves for this one network what `proof.rs` samples across random ones.
 
 use super::votor::{Block, FAST_FINALIZATION_BP, Node, NodeVotes, notarized, quorum};
-use gentzen::{Spec, check};
+use gentzen::{Spec, spec};
 
 /// Byzantine stake 19%, just under `MAX_BYZANTINE_BP`; honest 81%, just over fast finalization.
 const NETWORK: [(u32, bool); 5] = [(30, false), (25, false), (26, false), (10, true), (9, true)];
@@ -35,7 +35,7 @@ fn notarization_is_unique_in_every_order() -> Spec<Vec<NodeVotes>> {
         node: Node { stake, byzantine },
         notar: [false; Block::ALL.len()],
     });
-    check(start.to_vec())
+    spec(start.to_vec())
         .action("vote", every_vote(), |s, v| vote(s, v))
         .theorem("at most one block notarized", |s| {
             notarized_blocks(s).count() <= 1

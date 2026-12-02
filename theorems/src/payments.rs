@@ -1,5 +1,4 @@
-//! Each `#[gentzen::theorem]` is one formal check; `cargo gentzen` reports how strongly it holds.
-//! The first paragraph of a theorem's doc comment is its description in the report.
+//! Properties of payments, fees and transfers.
 
 use crate::{fee, transfer};
 use gentzen::assume;

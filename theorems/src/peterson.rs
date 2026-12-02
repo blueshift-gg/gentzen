@@ -1,6 +1,6 @@
 //! Peterson's two-process mutual exclusion lock.
 
-use gentzen::{Spec, check};
+use gentzen::{Spec, spec};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Pc {
@@ -49,7 +49,7 @@ fn peterson_mutual_exclusion() -> Spec<Peterson> {
         flag: [false; 2],
         turn: 0,
     };
-    check(start)
+    spec(start)
         .action("step", [0, 1], Peterson::step)
         .theorem("mutual exclusion", |s| s.pc != [Pc::Critical; 2])
         .reachable("process 0 enters", |_, _, s| s.pc[0] == Pc::Critical)

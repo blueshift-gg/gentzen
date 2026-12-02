@@ -1,6 +1,6 @@
 //! Solana runtime rules as theorems: instructions run on a real SVM, `decide` tries every order.
 
-use gentzen::{Spec, check};
+use gentzen::{Spec, spec};
 use gentzen_solana::{Accounts, Svm, address, wallet};
 use solana_system_interface::{instruction as system, program::ID as SYSTEM};
 
@@ -18,7 +18,7 @@ fn lamports_are_conserved() -> Spec<Accounts> {
         address("program"),
     );
     let svm = Svm::default();
-    check(Accounts(vec![
+    spec(Accounts(vec![
         (alice, wallet(10)),
         (bob, wallet(0)),
         (vault, wallet(0)),
@@ -52,7 +52,7 @@ fn no_theft_without_signature() -> Spec<Accounts> {
         ix.accounts[0].is_signer = false;
         ix
     };
-    check(Accounts(vec![
+    spec(Accounts(vec![
         (alice, wallet(10)),
         (bob, wallet(0)),
         (carol, wallet(0)),
@@ -77,7 +77,7 @@ fn no_theft_without_signature() -> Spec<Accounts> {
 fn accounts_are_created_once() -> Spec<Accounts> {
     let (alice, vault, program) = (address("alice"), address("vault"), address("program"));
     let svm = Svm::default();
-    check(Accounts(vec![(alice, wallet(10)), (vault, wallet(0))]))
+    spec(Accounts(vec![(alice, wallet(10)), (vault, wallet(0))]))
         .trusting(svm.trusted())
         .action(
             "create vault",

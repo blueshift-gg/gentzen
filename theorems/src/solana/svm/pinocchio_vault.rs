@@ -1,7 +1,7 @@
 //! The vault program (`theorems/programs/pinocchio-vault`) on a real SVM, with rent enforced.
 //! Run `scripts/build-programs.sh` after changing the program: these load `tests/fixtures/*.so`.
 
-use gentzen::{Spec, check};
+use gentzen::{Spec, spec};
 use gentzen_solana::{
     Account, AccountMeta, Accounts, Instruction, InstructionError, Pubkey, Svm, address,
     system_program, wallet,
@@ -61,7 +61,7 @@ fn vault_spec(amounts: Option<&[u32]>, funds: u64) -> (Spec<Accounts>, [Pubkey; 
             call(program, WITHDRAW, amount, metas)
         }
     };
-    let spec = check(Accounts(vec![
+    let spec = spec(Accounts(vec![
         (alice, wallet(funds)),
         (bob, wallet(funds)),
         (vault, vault_account),

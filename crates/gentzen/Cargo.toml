@@ -10,6 +10,7 @@ license.workspace = true
 gentzen-core.workspace = true
 gentzen-decide.workspace = true
 gentzen-plausible.workspace = true
+gentzen-induction.workspace = true
 gentzen-macros.workspace = true
 
 [lints]

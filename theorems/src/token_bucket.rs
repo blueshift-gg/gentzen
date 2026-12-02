@@ -1,6 +1,6 @@
 //! A token bucket rate limiter.
 
-use gentzen::{Spec, check};
+use gentzen::{Spec, spec};
 
 const CAPACITY: u8 = 3;
 /// Bounds time so the model is finite.
@@ -39,7 +39,7 @@ fn token_bucket_limits_rate() -> Spec<Bucket> {
         time: 0,
         sent: 0,
     };
-    check(start)
+    spec(start)
         .action("tick", [()], |s, ()| s.tick())
         .action("send", [1, 2, 3], Bucket::send)
         .theorem("rate limited", |s| s.sent <= CAPACITY + s.time)

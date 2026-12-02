@@ -38,7 +38,7 @@ gentzen-solana = { path = "../gentzen/crates/solana" }
 
 ```sh
 cargo install --path crates/cargo-gentzen                    # the `cargo gentzen` command
-cargo install --locked kani-verifier && cargo kani setup     # only for `by = bv_decide` proofs
+cargo install --locked kani-verifier && cargo kani setup     # only for `bv_decide` and `induction` proofs
 cargo gentzen doctor                                         # checks that Kani can run here
 ```
 
@@ -82,12 +82,12 @@ The function returns a `Spec`: a start state, the actions that change it, and wh
 The attribute names the tactic; the macro runs it.
 
 ```rust
-use gentzen::{Spec, check};
+use gentzen::{Spec, spec};
 
 /// The vault never pays out more than it took in, whatever the order of calls.
 #[gentzen::theorem(by = decide)]
 fn vault_invariants() -> Spec<Vault> {
-    check(Vault::default())
+    spec(Vault::default())
         .action("deposit", [1, 5], Vault::deposit)        // tried with every listed argument
         .action("withdraw", [1, 5], Vault::withdraw)      // `Err` means "not enabled here"
         .theorem("no overdraft", |v| v.balance <= v.deposited)
@@ -115,43 +115,49 @@ behavior: two states that compare equal are explored once.
 
 ### An invariant for every state, by induction
 
-`decide` covers only the states its listed arguments reach. To prove an invariant for every
-reachable state and every argument, state induction's two cases as one claim over all inputs
-and let Kani prove it:
+`decide` covers only the states its listed arguments reach. To prove theorems for every
+reachable state and every argument, give one step over an `Arbitrary` action and use
+`by = induction`:
 
 ```rust
+use gentzen::{Inductive, inductive};
+
 #[derive(Clone, Debug, gentzen::Arbitrary)]
 enum VaultOp { Deposit(u8), Withdraw(u8) }
 
-fn vault_invariant(v: &Vault) -> bool { v.balance <= v.deposited && v.deposited <= 20 }
+fn apply(vault: &mut Vault, op: VaultOp) -> Result<(), &'static str> {
+    match op {
+        VaultOp::Deposit(n) => vault.deposit(n),
+        VaultOp::Withdraw(n) => vault.withdraw(n),
+    }
+}
 
-/// The vault's invariant holds in every reachable state, for any amount, by induction.
-#[gentzen::theorem(by = bv_decide)]
-fn vault_invariant_by_induction(deposited: u8, balance: u8, op: VaultOp) -> bool {
-    let deposited = deposited % 21;                         // every state inside the invariant
-    let vault = Vault { balance: balance % (deposited + 1), deposited };
-    let mut next = vault.clone();
-    let _ = match op {
-        VaultOp::Deposit(n) => next.deposit(n),
-        VaultOp::Withdraw(n) => next.withdraw(n),
-    };
-    vault_invariant(&Vault::default()) && vault_invariant(&next)   // base case && step
+/// The vault's invariants hold in every reachable state, for any amount, by induction.
+#[gentzen::theorem(by = induction)]
+fn vault_by_induction() -> Inductive<Vault, VaultOp> {
+    inductive(Vault::default(), apply)
+        .theorem("no overdraft", |v| v.balance <= v.deposited)
+        .theorem("deposits capped", |v| v.deposited <= 20)
 }
 ```
 
-The base case says the invariant holds at the start; the step says any operation from any
-state inside it stays inside. Together they cover every reachable state. If the step is
-refuted from a state that can never actually be reached, the invariant is too weak: add the
-missing fact to it. Build the states inside the invariant directly, as above, rather than
-`assume` it: few random states satisfy it, so `cargo test`'s samples would mostly be rejected. Write the step this way rather than through a `Spec`:
-Kani then reasons about your types alone, not about gentzen's heap of boxed closures. This
-vault proves in 0.1 s; the same induction through a `Spec` ran for minutes.
+Kani proves the base case (every theorem holds at `init`) and the step (from any state where
+all theorems hold, any enabled action keeps them), which together cover every reachable
+state. The state type must derive `gentzen::Arbitrary`: the proof trusts it to produce every
+state. `cargo test` only samples random walks from `init`.
+
+A refuted step is a **counterexample to induction**: a state where all theorems hold, and an
+action that breaks one or panics. That state need not be reachable; if it is not, the theorems
+are true but too weak, so add the missing fact as another theorem and rerun. The report prints
+the Kani command that shows the state. Kani numbers the theorem that broke in source order,
+e.g. `theorem 2 is not inductive`; it cannot print names.
 
 ## Tactics
 
 | Tactic | For | Does | Verdict | Options |
 |---|---|---|---|---|
 | `bv_decide` | claims over inputs | Kani (CBMC) proves it for every bit pattern; `cargo test` only samples it | proved | — |
+| `induction` | `Inductive` | Kani proves base case and step for every state and action; `cargo test` only samples walks | proved | — |
 | `plausible` | claims over inputs | Random inputs with shrinking | sampled | `runs = 1_000` |
 | `plausible` | specs | Random walks of random actions and arguments; not shrunk | sampled | `runs = 1_000`, `steps = 20` |
 | `decide` | specs | Breadth-first search of every state reachable with the listed arguments | checked | `depth = n`, `max_states = 1_000_000` |
@@ -173,10 +179,10 @@ sorry    no cases, on purpose, listed so it is not forgotten
 
 | Status | Covers | Meaning | Produced by |
 |---|---|---|---|
-| **proved** | Every input, or a witness path for `reachable` | A proof, given what it trusts | `bv_decide` under Kani; `reachable` with a witness |
+| **proved** | Every input or reachable state, or a witness path for `reachable` | A proof, given what it trusts | `bv_decide` and `induction` under Kani; `reachable` with a witness |
 | **checked** | Every state of a finite model: the listed arguments, from the given start | Exhaustive for that model only | `decide` |
 | **bounded** | Every state within `depth = n` actions; the bound was asked for | Exhaustive up to the bound | `decide` with `depth` |
-| **sampled** | Random inputs or walks | Evidence, not proof | `plausible`; `bv_decide` under `cargo test` |
+| **sampled** | Random inputs or walks | Evidence, not proof | `plausible`; `bv_decide` and `induction` under `cargo test` |
 | **sorry** | Nothing | Left unchecked on purpose | `.sorry(reason)` |
 | **refuted** | — | A counterexample; for a spec, the shortest trace to it | any tactic |
 | **unreachable** | — | A `reachable` theorem with no witness in the whole model | `decide` |
@@ -194,14 +200,14 @@ so a theorem tests the compiled program, not a model of it. The state is every t
 A shortened sketch; the full theorem is `theorems/src/solana/svm/pinocchio_vault.rs`.
 
 ```rust
-use gentzen::{Spec, check};
+use gentzen::{Spec, spec};
 use gentzen_solana::{Account, Accounts, Svm, address, system_program};
 
 #[gentzen::theorem(by = decide)]
 fn only_the_owner_withdraws() -> Spec<Accounts> {
     let [alice, bob, vault, program] = ["alice", "bob", "vault", "vault_program"].map(address);
     let svm = Svm::default().program(&program, "pinocchio_vault").rent();
-    check(Accounts(vec![(alice, wallet), (bob, wallet), (vault, vault_account), system_program()]))
+    spec(Accounts(vec![(alice, wallet), (bob, wallet), (vault, vault_account), system_program()]))
         .trusting(svm.trusted())
         .action("alice withdraws", [1, 5], svm.instruction(move |amt| withdraw(alice, true, amt)))
         .action("bob withdraws as alice", [1, 5], svm.instruction(move |amt| withdraw(alice, false, amt)))
@@ -247,9 +253,9 @@ cargo gentzen doctor
 
 | | |
 |---|---|
-| `cargo gentzen` | Every theorem in every package that depends on gentzen, then Kani for `bv_decide` |
+| `cargo gentzen` | Every theorem in every package that depends on gentzen, then Kani for `bv_decide` and `induction` |
 | `--by decide,plausible` | Only theorems whose `by = ..` is listed; no solver |
-| `--by bv_decide` | Only Kani proofs; a missing Kani is an error |
+| `--by bv_decide,induction` | Only Kani proofs; a missing Kani is an error |
 | `--timeout SECS` | Kani limit per proof, default 300, `0` for none; a timeout is inconclusive |
 | `FILTER` | Theorems whose name contains it, e.g. `alpenglow` or `package/module::fn` |
 | `doctor` | Checks that Kani is installed and no parent `.cargo/config.toml` sets `build-std` |
@@ -263,7 +269,7 @@ A `--by` or filter that selects nothing fails rather than passing. `cargo gentze
 |---|---|
 | `crates/gentzen` | The crate to depend on: re-exports everything below and defines `bv_decide` |
 | `crates/core` | `Spec`, theorems, verdicts and the report |
-| `crates/decide`, `crates/plausible` | The tactics |
+| `crates/decide`, `crates/plausible`, `crates/induction` | The tactics |
 | `crates/macros` | `#[gentzen::theorem]` and `#[derive(gentzen::Arbitrary)]` |
 | `crates/solana` | `gentzen-solana`: accounts, the SVM, rent |
 | `crates/cargo-gentzen` | The `cargo gentzen` command |
@@ -282,6 +288,7 @@ kernel, gentzen trusts its tactics and says which ones in each row.
 | `theorem`, `by`, `sorry`, `∀` arguments, `assume` | Lean 4 | Same idea |
 | `plausible` | Lean's Plausible | Same idea; spec walks are not shrunk |
 | `bv_decide` | Lean's `bv_decide` | Lean re-checks an LRAT certificate; gentzen trusts Kani's verdict |
+| `induction` | Lean's `induction`, on reachable states | Inductive invariants as in TLA+'s TLAPS proofs; Kani checks the step, no certificate |
 | `decide` | Lean's `decide` by name, model checking in substance | A breadth-first search of a finite model, like TLA+'s TLC; reports `checked`, not `proved` |
 | `Spec`, `.action`, `.theorem` | TLA+ `Init`/`Next` and invariants | |
 | `.step_theorem` | TLA+ action properties | |
@@ -290,9 +297,8 @@ kernel, gentzen trusts its tactics and says which ones in each row.
 
 ## Limits
 
-- **Induction is written by hand**, as a base case and a step over fixed-size types (see
-  above). There is no induction over structure or size: the Alpenglow theorems are sampled
-  where Lean proves them for every network.
+- **Induction is over reachable states only** (`by = induction`). There is no induction over
+  structure or size: the Alpenglow theorems are sampled where Lean proves them for every network.
 - **`checked` is only as wide as its arguments.** A bug at an amount the model never lists is
   invisible to `decide`; pair it with a `plausible` spec over `action_any`.
 - **The trust base is declared by hand**, and the committed `.so` files are tested as built:

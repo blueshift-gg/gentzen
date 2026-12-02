@@ -7,7 +7,7 @@ use proc_macro_crate::{FoundCrate, crate_name};
 ///
 /// ```ignore
 /// #[gentzen::theorem(by = decide, depth = 4)]        // a spec: every reachable state
-/// fn vault_invariants() -> Spec<Vault> { check(..).action(..).theorem(..) }
+/// fn vault_invariants() -> Spec<Vault> { spec(..).action(..).theorem(..) }
 ///
 /// #[gentzen::theorem(by = bv_decide)]                // arguments are ∀ variables
 /// fn conserves(a: u64, b: u64) -> bool { .. }
@@ -17,9 +17,12 @@ use proc_macro_crate::{FoundCrate, crate_name};
 ///
 /// #[gentzen::theorem(by = plausible, steps = 30)]    // a spec by random walks, for `action_any`
 /// fn any_amount() -> Spec<Vault> { .. }
+///
+/// #[gentzen::theorem(by = induction)]                // every reachable state, by induction
+/// fn vault() -> Inductive<Vault, Op> { inductive(..).theorem(..) }
 /// ```
 ///
-/// - `by = bv_decide` also makes the theorem a Kani proof.
+/// - `by = bv_decide` and `by = induction` also make the theorem a Kani proof.
 /// - The report describes it with `description = ".."`, else the doc comment's first paragraph.
 /// - The fn stays as written; a generated test, named after the tactic, calls it.
 #[proc_macro_attribute]
@@ -55,7 +58,7 @@ pub fn theorem(attr: TokenStream, item: TokenStream) -> TokenStream {
     let gentzen = gentzen_path();
     let Some(tactic) = tactic else {
         return error(
-            "a theorem names its tactic: `by = decide` for a spec, `by = plausible` or `bv_decide` for ∀ arguments",
+            "a theorem names its tactic: `by = decide` for a spec, `by = plausible` or `bv_decide` for ∀ arguments, `by = induction` for an `Inductive`",
         );
     };
     // `cargo gentzen` reads the tactic back from the test name, up to the first `__`.
@@ -64,7 +67,7 @@ pub fn theorem(attr: TokenStream, item: TokenStream) -> TokenStream {
         return error("a tactic name cannot contain `__` or end in `_`");
     }
     // gentzen's own tactics need no import; options are builder calls.
-    let path = if matches!(named, "decide" | "bv_decide" | "plausible") {
+    let path = if matches!(named, "decide" | "bv_decide" | "plausible" | "induction") {
         format!("{gentzen}::")
     } else {
         String::new()
@@ -73,7 +76,12 @@ pub fn theorem(attr: TokenStream, item: TokenStream) -> TokenStream {
     let run = match (has_args, named) {
         (true, "decide") => {
             return error(
-                "`decide` checks a spec: drop the arguments and return `Spec<S>` from `check(..)`",
+                "`decide` checks a spec: drop the arguments and return `Spec<S>` from `spec(..)`",
+            );
+        }
+        (true, "induction") => {
+            return error(
+                "`induction` proves an `Inductive`: drop the arguments and return `Inductive<S, A>` from `inductive(..)`",
             );
         }
         (false, "bv_decide") => {
@@ -81,15 +89,22 @@ pub fn theorem(attr: TokenStream, item: TokenStream) -> TokenStream {
                 "`bv_decide` proves a claim over arguments; add the ∀ variables as fn arguments, or use `by = decide` or `plausible` for a spec",
             );
         }
-        (false, _) if !returns => {
+        (false, "induction") if !returns => {
             return error(
-                "a spec theorem returns its spec: `fn t() -> Spec<S> { check(..).action(..).theorem(..) }`, without `.run()`",
+                "an induction theorem returns its `Inductive`: `fn t() -> Inductive<S, A> { inductive(init, step).theorem(..) }`",
             );
         }
+        (false, _) if !returns => {
+            return error(
+                "a spec theorem returns its spec: `fn t() -> Spec<S> { spec(..).action(..).theorem(..) }`, without `.run()`",
+            );
+        }
+        // `Inductive::by` checks it in full; there is no `.run()`.
+        (false, "induction") => format!("|| {name}().by({by})"),
         (true, _) => format!("|| {gentzen}::forall({name}).by({by})"),
         (false, _) => format!("|| {name}().by({by}).run()"),
     };
-    let kani = if named == "bv_decide" {
+    let kani = if matches!(named, "bv_decide" | "induction") {
         "#[cfg_attr(kani, kani::proof)]"
     } else {
         ""
