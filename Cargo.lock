@@ -1246,6 +1246,8 @@ dependencies = [
  "gentzen-macros",
  "gentzen-solana",
  "pinocchio-vault",
+ "rand_chacha 0.3.1",
+ "rand_core 0.6.4",
  "solana-system-interface",
 ]
 
