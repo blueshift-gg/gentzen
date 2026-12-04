@@ -1,4 +1,4 @@
-//! The vault program (`theorems/programs/pinocchio-vault`) on a real SVM, with rent enforced.
+//! The vault program (`theorems/solana-programs/pinocchio-vault`) on a real SVM, with rent enforced.
 //! Run `scripts/build-programs.sh` after changing the program: these load `tests/fixtures/*.so`.
 
 use crate::lamports::{Lamports, Transfer, VAULT_RENT, WALLET, start, transfer};

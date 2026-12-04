@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "theorems/programs/*", "theorems"]
+members = ["crates/*", "theorems/solana-programs/*", "theorems"]
 
 [workspace.package]
 version = "0.1.0"

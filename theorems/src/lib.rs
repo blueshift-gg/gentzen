@@ -20,6 +20,9 @@ mod vault;
 #[cfg(all(test, not(kani)))]
 mod solana;
 
+#[cfg(test)]
+mod crypto;
+
 /// Moves `amt` from one balance to another, failing instead of overflowing.
 // Total: no `requires`, since Kani checks it at every call. `ensures` covers both outcomes.
 #[gentzen_macros::contract(ensures(|result| match result {

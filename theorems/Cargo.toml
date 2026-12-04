@@ -3,7 +3,8 @@ name = "gentzen-theorems"
 description = "Theorems about small programs; `cargo gentzen` in this directory shows the full report"
 version.workspace = true
 edition.workspace = true
-rust-version = "1.89"                                                                                  # Solana SDK crates require it
+# Solana SDK crates require it.
+rust-version = "1.89"
 license.workspace = true
 publish = false
 
@@ -13,13 +14,19 @@ gentzen-macros.workspace = true
 
 [dev-dependencies]
 gentzen.workspace = true
+# no_avx2: drops the unsafe x86 SIMD.
+fn-dsa-comm = { version = "0.4", features = ["no_avx2"] }
+fn-dsa-kgen = { version = "0.4", features = ["no_avx2"] }
+fn-dsa-sign = { version = "0.4", features = ["no_avx2"] }
+fn-dsa-vrfy = { version = "0.4", features = ["no_avx2"] }
 
 # Kani compiles every dependency and cannot build the SVM; theorems without `by = bv_decide` are not built under Kani.
 [target.'cfg(not(kani))'.dev-dependencies]
 gentzen-solana.workspace = true
-pinocchio-vault = { path = "programs/pinocchio-vault", features = [
+# Instruction tags only; its `.so` is in tests/fixtures.
+pinocchio-vault = { path = "solana-programs/pinocchio-vault", features = [
     "no-entrypoint",
-] } # instruction tags; its `.so` is in tests/fixtures
+] }
 solana-system-interface = { version = "3.2", features = ["bincode"] }
 
 [lints]

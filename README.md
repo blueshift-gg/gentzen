@@ -319,7 +319,7 @@ fn only_the_owner_withdraws() -> Spec<Accounts> {
 Every account an instruction names must be tracked in `Accounts`, sysvars and called programs
 included. Transactions pay no fees and have no compute limit.
 
-Programs live in `theorems/programs/<name>/`, each its own crate with a `no-entrypoint` feature
+Programs live in `theorems/solana-programs/<name>/`, each its own crate with a `no-entrypoint` feature
 for importing its constants. After changing one, rebuild the fixtures the theorems load:
 
 ```sh
@@ -360,7 +360,7 @@ A `--by` or filter that selects nothing fails rather than passing. `cargo gentze
 | `crates/solana` | `gentzen-solana`: accounts, the SVM, rent |
 | `crates/cargo-gentzen` | The `cargo gentzen` command |
 | `theorems/` | Example theorems: transfers and fees, a vault, Solana's runtime, a pinocchio vault, Alpenglow's notarization safety |
-| `scripts/build-programs.sh` | Builds `theorems/programs/*` into `theorems/tests/fixtures` |
+| `scripts/build-programs.sh` | Builds `theorems/solana-programs/*` into `theorems/tests/fixtures` |
 
 Each tactic's own regression tests live in its crate's `tests/`.
 
