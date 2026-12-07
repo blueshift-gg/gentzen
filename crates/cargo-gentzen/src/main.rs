@@ -5,8 +5,10 @@ mod kani;
 mod progress;
 mod report;
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::process::{Command, ExitCode};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    process::{Command, ExitCode},
+};
 
 use kani::{doctor, run_kani};
 use progress::{dim, elapsed, green, red, yellow};
@@ -110,7 +112,8 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let mut ok = run_tests(&packages, &tests, &mut report, &mut docs);
-    // With no selection Kani runs every proof, hand-written ones too; else only the chosen theorems.
+    // With no selection Kani runs every proof, hand-written ones too; else only the chosen
+    // theorems.
     let harnesses = (by.is_some() || filter.is_some()).then(|| {
         let proved_by_kani = |names: &Vec<(String, String)>| {
             let names = names

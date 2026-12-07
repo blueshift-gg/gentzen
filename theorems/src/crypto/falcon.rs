@@ -1,12 +1,10 @@
 //! Falcon digital signature scheme
 
-use std::range;
-
-use fn_dsa_comm::{HASH_ID_SHA256, HASH_ID_SHA512, mq};
+use fn_dsa_comm::{HASH_ID_SHA256, mq};
 use fn_dsa_kgen::{
     FN_DSA_LOGN_512, KeyPairGenerator, KeyPairGeneratorStandard, sign_key_size, vrfy_key_size,
 };
-use fn_dsa_sign::{DomainContext, HASH_ID_RAW, SigningKey, SigningKey512, signature_size};
+use fn_dsa_sign::{DomainContext, SigningKey, SigningKey512, signature_size};
 use fn_dsa_vrfy::{VerifyingKey, VerifyingKey512};
 use gentzen::assume;
 use rand_chacha::ChaCha20Rng;
@@ -51,8 +49,8 @@ fn wrong_message_rejected(seed: [u8; 32], message: [u8; 32], wrong_message: [u8;
 /// A signature signed with a key k does not verify with a different key k'
 #[gentzen::theorem(by = plausible, runs = 100)]
 fn wrong_key_rejected(seed: [u8; 32], message: [u8; 32], wrong_message: [u8; 32]) -> bool {
-    let (mut sign_key1, vrfy_key1, mut rng) = gen_keypair(seed);
-    let (mut sign_key2, vrfy_key2, mut rng) = gen_keypair(
+    let (mut sign_key1, _vrfy_key1, mut _rng) = gen_keypair(seed);
+    let (mut _sign_key2, vrfy_key2, mut rng) = gen_keypair(
         seed.iter()
             .map(|b| b ^ 0xFF)
             .collect::<Vec<u8>>()
@@ -68,7 +66,8 @@ fn wrong_key_rejected(seed: [u8; 32], message: [u8; 32], wrong_message: [u8; 32]
 
 const Q: u16 = 12289;
 
-/// For `a, b` in internal repr `[1, q]`, `mqpoly_sub_int` gives a value in `[1, q]` that is `≡ a − b (mod q)`
+/// For `a, b` in internal repr `[1, q]`, `mqpoly_sub_int` gives a value in `[1, q]` that is `≡ a −
+/// b (mod q)`
 #[gentzen::theorem(by = bv_decide, description = "Falcon's internal representation of integers mod q is closed under subtraction.")]
 fn sub_int_mod_q(#[gentzen::range(1..=Q)] a: u16, #[gentzen::range(1..=Q)] b: u16) -> bool {
     assume((1..=Q).contains(&(a as u16)) && (1..=Q).contains(&(b as u16)));
@@ -79,18 +78,19 @@ fn sub_int_mod_q(#[gentzen::range(1..=Q)] a: u16, #[gentzen::range(1..=Q)] b: u1
     (1..=Q).contains(&r) && r % Q == (a + Q - b) % Q
 }
 
-// /// For `a, b` in internal repr `[1, q]`, `mqpoly_mul_ntt` gives a value in `[1, q]` that is `≡ a * b (mod q)`
-// #[gentzen::theorem(by = bv_decide, description = "Falcon's internal representation of integers mod q is closed under multiplication.")]
-// fn mul_int_mod_q(#[gentzen::range(1..=Q)] a: u16, #[gentzen::range(1..=Q)] b: u16) -> bool {
-//     assume((1..=Q).contains(&(a as u16)) && (1..=Q).contains(&(b as u16)));
-//     let mut array_a = [a];
+// /// For `a, b` in internal repr `[1, q]`, `mqpoly_mul_ntt` gives a value in `[1, q]` that is `≡ a
+// * b (mod q)` #[gentzen::theorem(by = bv_decide, description = "Falcon's internal representation
+// of integers mod q is closed under multiplication.")] fn mul_int_mod_q(#[gentzen::range(1..=Q)] a:
+// u16, #[gentzen::range(1..=Q)] b: u16) -> bool {     assume((1..=Q).contains(&(a as u16)) &&
+// (1..=Q).contains(&(b as u16)));     let mut array_a = [a];
 //     mq::mqpoly_mul_ntt(0, &mut array_a, &[b]);
 //     let r = array_a[0] as u16;
 //     // q stands for 0 in internal repr, so compare mod q
 //     (1..=Q).contains(&r) && (r % Q) as u32 == (a as u32 * b as u32) % Q as u32
 // }
 
-/// For every x < q: `mqpoly_ext_to_int` gives a value in [1, q], and `mqpoly_int_to_ext` brings back x.
+/// For every x < q: `mqpoly_ext_to_int` gives a value in [1, q], and `mqpoly_int_to_ext` brings
+/// back x.
 #[gentzen::theorem(by = bv_decide, description = "Falcon's internal representation of integers mod q is consistent with the external representation.")]
 fn ext_to_int_and_back(#[gentzen::range(0..Q as u16)] x: u16) -> bool {
     assume((0..Q as u16).contains(&x));

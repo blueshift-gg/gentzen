@@ -16,7 +16,8 @@ pub(crate) struct Entry {
     /// proof, or empty for `sorry` and errors outside a tactic.
     pub(crate) tactic: String,
     pub(crate) detail: String,
-    /// Recorded more than once (same test name in several binaries, or several `forall` in one test).
+    /// Recorded more than once (same test name in several binaries, or several `forall` in one
+    /// test).
     pub(crate) ambiguous: bool,
     /// Contracts the theorem's Kani proof uses in place of their fns (`uses = ..`).
     pub(crate) uses: String,

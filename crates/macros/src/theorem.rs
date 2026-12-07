@@ -221,7 +221,8 @@ fn ranges(item: TokenStream, exhaust: bool) -> syn::Result<(TokenStream, String,
     function.block.stmts.splice(0..0, assumes);
     let helper = quote::format_ident!("__gentzen_inputs_{}", function.sig.ident.unraw());
     if exhaust {
-        // Nested loops, innermost last: `r0.flat_map(|v0| r1.map(|v1| (v0, v1)))`. Range items are `Copy`.
+        // Nested loops, innermost last: `r0.flat_map(|v0| r1.map(|v1| (v0, v1)))`. Range items are
+        // `Copy`.
         let vars: Vec<_> = (0..ranges.len())
             .map(|i| quote::format_ident!("__gentzen_{i}"))
             .collect();

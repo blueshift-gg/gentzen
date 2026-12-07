@@ -26,8 +26,9 @@ use proc_macro_crate::{FoundCrate, crate_name};
 /// fn vault() -> Inductive<Vault, Op> { inductive(..).theorem(..) }
 /// ```
 ///
-/// - `#[gentzen::range(1..=12_289)] a: u16` restricts an argument: an `assume` for every tactic, and the
-///   range `plausible` draws from. The range has the argument's type and may not use other arguments.
+/// - `#[gentzen::range(1..=12_289)] a: u16` restricts an argument: an `assume` for every tactic,
+///   and the range `plausible` draws from. The range has the argument's type and may not use other
+///   arguments.
 /// - `by = exhaust` checks every input in the product of the arguments' ranges: a proof by
 ///   exhaustion, for domains too small to need a solver (`#[gentzen::range]` on every argument).
 /// - `by = bv_decide` and `by = induction` also make the theorem a Kani proof.
@@ -38,7 +39,8 @@ pub fn theorem(attr: TokenStream, item: TokenStream) -> TokenStream {
     theorem::expand(attr, item)
 }
 
-/// Restricts one argument of a `#[gentzen::theorem]`, which consumes it; anywhere else it is an error.
+/// Restricts one argument of a `#[gentzen::theorem]`, which consumes it; anywhere else it is an
+/// error.
 #[proc_macro_attribute]
 pub fn range(_attr: TokenStream, _item: TokenStream) -> TokenStream {
     error(

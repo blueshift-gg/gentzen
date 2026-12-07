@@ -1,7 +1,8 @@
 //! Properties of payments, fees and transfers.
 
-use crate::{fee, transfer};
 use gentzen::assume;
+
+use crate::{fee, transfer};
 
 /// A transfer moves value between two balances without creating or destroying any.
 ///

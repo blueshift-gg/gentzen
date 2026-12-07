@@ -1,8 +1,7 @@
-//! `forall`: theorems about functions, where the arguments are the universally quantified variables.
+//! `forall`: theorems about functions, where the arguments are the universally quantified
+//! variables.
 
-use std::fmt::Debug;
-use std::marker::PhantomData;
-use std::panic::RefUnwindSafe;
+use std::{fmt::Debug, marker::PhantomData, panic::RefUnwindSafe};
 
 use bolero_generator::{TypeValueGenerator, ValueGenerator};
 
@@ -175,7 +174,8 @@ impl<A: Arbitrary, C: Claim<A>, G: Inputs<A>> Forall<A, C, G> {
 #[cfg(not(kani))]
 const EXHAUST_TRUSTS: &str = "the enumeration of every `#[gentzen::range]`";
 
-/// Runs one tactic and records its verdict; a refutation is recorded before the panic fails the test.
+/// Runs one tactic and records its verdict; a refutation is recorded before the panic fails the
+/// test.
 #[cfg(not(kani))]
 fn discharge<A: Debug, C>(tactic: &str, trusts: &str, check: impl FnOnce() -> Verdict<A>) {
     let name = crate::report::test_name().unwrap_or_else(|| std::any::type_name::<C>().to_owned());

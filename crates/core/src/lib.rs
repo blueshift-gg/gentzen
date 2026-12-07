@@ -5,8 +5,7 @@ mod report;
 mod spec;
 mod theorem;
 
-use std::fmt::Debug;
-use std::hash::Hash;
+use std::{fmt::Debug, hash::Hash};
 
 pub use forall::{Arbitrary, Claim, FnTactic, Forall, Inputs, Outcome, Rejected, assume, forall};
 pub use report::run_theorem;

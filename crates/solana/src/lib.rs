@@ -2,9 +2,11 @@
 //! runtime rules (signers, ownership, lamport balance), with a fixed clock; rent only with
 //! `Svm::rent()`, no fees or compute limits.
 
-use std::fmt::{self, Debug};
-use std::hash::{Hash, Hasher};
-use std::rc::Rc;
+use std::{
+    fmt::{self, Debug},
+    hash::{Hash, Hasher},
+    rc::Rc,
+};
 
 use mollusk_svm::Mollusk;
 pub use solana_account::Account;
@@ -54,7 +56,8 @@ fn label(key: &Pubkey) -> String {
     }
 }
 
-/// `alice: 9 · vault: 2 (8 bytes 2a00…, owner program)`; data and owner only when not a plain wallet.
+/// `alice: 9 · vault: 2 (8 bytes 2a00…, owner program)`; data and owner only when not a plain
+/// wallet.
 impl Debug for Accounts {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for (at, (key, account)) in self.0.iter().enumerate() {

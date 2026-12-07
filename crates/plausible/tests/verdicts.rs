@@ -1,5 +1,4 @@
-use gentzen_core::__private::produce;
-use gentzen_core::FnTactic;
+use gentzen_core::{__private::produce, FnTactic};
 use gentzen_plausible::plausible;
 
 fn transfer(from: u64, to: u64, amt: u64) -> Option<(u64, u64)> {

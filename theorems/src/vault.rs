@@ -1,7 +1,8 @@
 //! The `Vault` state machine, checked state by state and by induction.
 
-use crate::Vault;
 use gentzen::{Inductive, Spec, inductive, spec};
+
+use crate::Vault;
 
 /// Whatever the order of deposits and withdrawals, the vault never pays out more than it took in.
 ///

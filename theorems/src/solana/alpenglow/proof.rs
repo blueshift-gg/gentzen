@@ -1,11 +1,12 @@
 //! `Proof.lean`'s theorems, in its order: thresholds, stake accounting, quorums, uniqueness.
 //! Sampled over random networks of one slot and 3 candidate blocks; evidence, not proof.
 
+use gentzen::assume;
+
 use super::votor::{
     Block, FAST_FINALIZATION_BP, MAX_BYZANTINE_BP, NOTARIZATION_BP, NodeVotes, meets_threshold,
     notarized, quorum, stake,
 };
-use gentzen::assume;
 
 /// Two 60% quorums share at least 20% of stake; that it equals `MAX_BYZANTINE_BP` is the point.
 const MIN_OVERLAP_BP: u64 = 2_000;

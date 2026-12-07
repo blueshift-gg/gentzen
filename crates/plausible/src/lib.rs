@@ -1,9 +1,11 @@
 //! `plausible`: random inputs with shrinking, like Lean's `plausible`. Evidence, never proof.
 //! For a spec, random walks from `init`; those are not shrunk: a refutation is the first found.
 
-use std::cell::RefCell;
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::{
+    cell::RefCell,
+    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+};
 
 use gentzen_core::{
     Arbitrary, Claim, FnTactic, Inputs, Judged, Rejected, Spec, State, Tactic, Theorem, Verdict,

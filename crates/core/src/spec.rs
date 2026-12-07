@@ -1,10 +1,14 @@
 //! `Spec`: an initial state, labelled actions, and the theorems stated over them.
 
-use std::fmt::{self, Debug};
-use std::rc::Rc;
+use std::{
+    fmt::{self, Debug},
+    rc::Rc,
+};
 
-use crate::theorem::{Property, labelled};
-use crate::{Arbitrary, Enabled, State, Tactic, Theorem, Verdict, report};
+use crate::{
+    Arbitrary, Enabled, State, Tactic, Theorem, Verdict, report,
+    theorem::{Property, labelled},
+};
 
 /// Pushes every enabled `(label, next_state)` of one action.
 type AllSteps<S> = Box<dyn Fn(&S, &mut Vec<(usize, String, S)>)>;
@@ -264,7 +268,8 @@ impl<S: State> Spec<S> {
         found
     }
 
-    /// Checks every theorem with `tactic`, like Lean's `by`; `#[gentzen::theorem(by = ..)]` calls it.
+    /// Checks every theorem with `tactic`, like Lean's `by`; `#[gentzen::theorem(by = ..)]` calls
+    /// it.
     pub fn by(mut self, tactic: impl Tactic<S> + 'static) -> Self {
         assert!(
             self.tactic.is_none(),
@@ -336,7 +341,8 @@ impl<S: State> Spec<S> {
                     || theorem.name.clone(),
                     |test| format!("{test}: {}", theorem.name),
                 );
-                // A tactic that panics (e.g. `decide` on an `action_any`) is recorded under its name.
+                // A tactic that panics (e.g. `decide` on an `action_any`) is recorded under its
+                // name.
                 let checked =
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check(theorem)));
                 match checked {

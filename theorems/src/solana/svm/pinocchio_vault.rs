@@ -1,13 +1,15 @@
-//! The vault program (`theorems/solana-programs/pinocchio-vault`) on a real SVM, with rent enforced.
-//! Run `scripts/build-programs.sh` after changing the program: these load `tests/fixtures/*.so`.
+//! The vault program (`theorems/solana-programs/pinocchio-vault`) on a real SVM, with rent
+//! enforced. Run `scripts/build-programs.sh` after changing the program: these load
+//! `tests/fixtures/*.so`.
 
-use crate::lamports::{Lamports, Transfer, VAULT_RENT, WALLET, start, transfer};
 use gentzen::{Spec, spec};
 use gentzen_solana::{
     Account, AccountMeta, Accounts, Instruction, InstructionError, Pubkey, Svm, address,
     system_program, wallet,
 };
 use pinocchio_vault::{DEPOSIT, WITHDRAW};
+
+use crate::lamports::{Lamports, Transfer, VAULT_RENT, WALLET, start, transfer};
 
 /// Random walks draw any `u32` amount, so their wallets must afford many of them.
 const SOL: u64 = 1_000_000_000;

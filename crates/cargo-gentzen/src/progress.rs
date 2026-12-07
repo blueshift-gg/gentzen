@@ -1,10 +1,13 @@
-//! Terminal output: ANSI colors and a live ticker, both off when stdout is not a terminal or `NO_COLOR` is set.
+//! Terminal output: ANSI colors and a live ticker, both off when stdout is not a terminal or
+//! `NO_COLOR` is set.
 
-use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
-use std::process::{Command, ExitStatus, Stdio};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::{
+    io::{BufRead, BufReader, IsTerminal, Read, Write},
+    process::{Command, ExitStatus, Stdio},
+    sync::{Arc, Mutex, OnceLock},
+    thread::JoinHandle,
+    time::{Duration, Instant},
+};
 
 /// Colors and animation: stdout is a capable terminal and `NO_COLOR` is unset or empty.
 pub fn live() -> bool {
@@ -151,7 +154,8 @@ impl Run {
 }
 
 /// Runs `cmd` under a ticker labelled `label`, handing each stdout line to `on_line` as it arrives.
-// shortcut: a grandchild that inherits the pipes and outlives the child keeps `run` waiting for EOF.
+// shortcut: a grandchild that inherits the pipes and outlives the child keeps `run` waiting for
+// EOF.
 pub fn run(label: &str, cmd: &mut Command, mut on_line: impl FnMut(&str, &Ticker)) -> Option<Run> {
     let started = Instant::now();
     let mut child = cmd

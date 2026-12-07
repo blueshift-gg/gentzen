@@ -1,12 +1,16 @@
 //! Running `cargo kani` and reading its verdicts back.
 
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    process::{Command, ExitCode},
+};
 
-use crate::progress;
-use crate::progress::{dim, elapsed, green, red, yellow};
-use crate::report::{Entry, failing, merge, split_marked, tactic_of};
+use crate::{
+    progress,
+    progress::{dim, elapsed, green, red, yellow},
+    report::{Entry, failing, merge, split_marked, tactic_of},
+};
 
 /// Must match the `kani::cover!` message in `Forall::by` and `Inductive::by`.
 const KANI_COVER: &str = "assume admits at least one input";
@@ -252,7 +256,8 @@ fn parse_kani(text: &str) -> Vec<(String, String, &'static str, String)> {
                 continue;
             }
             let verdict = match (result.starts_with("SUCCESSFUL"), vacuous, real_failure) {
-                // Every theorem's `forall(..).by(..)` or `inductive(..).by(..)` runs the cover; a hand-written proof has none.
+                // Every theorem's `forall(..).by(..)` or `inductive(..).by(..)` runs the cover; a
+                // hand-written proof has none.
                 (true, _, _) if !covered && theorem => ("error", NO_TACTIC_RAN),
                 (true, _, _) if !covered => ("proved", KANI_PROOF),
                 (true, false, _) if induction => ("proved", INDUCTION_PROOF),
@@ -283,7 +288,8 @@ fn parse_kani(text: &str) -> Vec<(String, String, &'static str, String)> {
         } else if line.starts_with("CBMC timed out")
             || line.starts_with("CBMC appears to have run out of memory")
         {
-            // Kani prints these after the FAILED line of the harness that ran out of time or memory.
+            // Kani prints these after the FAILED line of the harness that ran out of time or
+            // memory.
             let detail = if line.contains("memory") {
                 "Kani ran out of memory; simplify the claim"
             } else {

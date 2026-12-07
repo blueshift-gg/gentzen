@@ -1,8 +1,9 @@
 //! One slot's notar voting as a state machine: nodes vote one at a time, `decide` tries every
 //! order. Proves for this one network what `proof.rs` samples across random ones.
 
-use super::votor::{Block, FAST_FINALIZATION_BP, Node, NodeVotes, notarized, quorum};
 use gentzen::{Spec, spec};
+
+use super::votor::{Block, FAST_FINALIZATION_BP, Node, NodeVotes, notarized, quorum};
 
 /// Byzantine stake 19%, just under `MAX_BYZANTINE_BP`; honest 81%, just over fast finalization.
 const NETWORK: [(u32, bool); 5] = [(30, false), (25, false), (26, false), (10, true), (9, true)];

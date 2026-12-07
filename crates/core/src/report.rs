@@ -1,10 +1,12 @@
 //! Prints verdicts and, when `cargo gentzen` sets `GENTZEN_REPORT`, records them for its report.
 
-use std::cell::{Cell, RefCell};
-use std::fmt::Debug;
-use std::fs::OpenOptions;
-use std::io::Write;
-use std::path::Path;
+use std::{
+    cell::{Cell, RefCell},
+    fmt::Debug,
+    fs::OpenOptions,
+    io::Write,
+    path::Path,
+};
 
 use crate::Verdict;
 
