@@ -1,8 +1,8 @@
 //! Merging verdicts per theorem and printing the report.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
 
-use crate::progress::{blue, bold, cyan, dim, green, magenta, red};
+use crate::progress::{blue, bold, cyan, dim, elapsed, green, magenta, red};
 
 /// `#[gentzen::theorem]` names its generated test with this prefix so only theorems run.
 /// Must match `gentzen-macros`; stripped from every name shown.
@@ -21,6 +21,9 @@ pub(crate) struct Entry {
     pub(crate) ambiguous: bool,
     /// Contracts the theorem's Kani proof uses in place of their fns (`uses = ..`).
     pub(crate) uses: String,
+    /// How long reaching the verdict took: the tactic's run under `cargo test`, or Kani's
+    /// verification time; `None` if neither recorded one.
+    pub(crate) took: Option<Duration>,
 }
 
 /// Must match gentzen-core's `failing`, plus `vacuous`, which only Kani reports.
@@ -55,6 +58,7 @@ pub(crate) fn merge(
         detail: detail.to_owned(),
         ambiguous: false,
         uses: String::new(),
+        took: None,
     };
     match report.get_mut(name) {
         None => {
@@ -63,8 +67,10 @@ pub(crate) fn merge(
         Some(existing) => {
             existing.ambiguous = true;
             if rank(status) >= rank(&existing.status) {
+                // Recorded twice, the name took as long as both runs together.
                 *existing = Entry {
                     ambiguous: true,
+                    took: existing.took,
                     ..entry
                 };
             }
@@ -105,6 +111,7 @@ pub(crate) fn print_report(
     report: &BTreeMap<String, Entry>,
     docs: &BTreeMap<String, String>,
     prefix: &str,
+    took: Duration,
 ) {
     println!("\n{}", bold("gentzen report"));
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
@@ -131,14 +138,12 @@ pub(crate) fn print_report(
         .iter()
         .map(|(status, n)| by_status(status, &format!("{n} {status}")))
         .collect();
-    println!(
-        "  {}",
-        if summary.is_empty() {
-            "no theorems found".to_owned()
-        } else {
-            summary.join(&dim(" · "))
-        }
-    );
+    let summary = if summary.is_empty() {
+        "no theorems found".to_owned()
+    } else {
+        summary.join(&dim(" · "))
+    };
+    println!("  {summary} {}", dim(&format!("in {}", elapsed(took))));
 }
 
 fn print_row(property: Option<&str>, entry: &Entry) {
@@ -155,12 +160,26 @@ fn print_row(property: Option<&str>, entry: &Entry) {
     };
     let status = by_status(&entry.status, &format!("{symbol} {:<12}", entry.status));
     let tactic = bold(&format!("{:<10}", entry.tactic));
+    // Padded before painting: color codes would count towards the width.
+    let took = dim(&format!(
+        "{:>7}",
+        entry.took.map(row_time).unwrap_or_default()
+    ));
     let detail = format!("{}{note}", entry.detail);
     match property {
         Some(property) => println!(
-            "    {status} {tactic} {property}  {}",
+            "    {status} {tactic} {took}  {property}  {}",
             dim(&format!("({detail})"))
         ),
-        None => println!("    {status} {tactic} {}", dim(&detail)),
+        None => println!("    {status} {tactic} {took}  {}", dim(&detail)),
+    }
+}
+
+/// A row's time: milliseconds under a second, where most sampled theorems land.
+fn row_time(took: Duration) -> String {
+    if took < Duration::from_secs(1) {
+        format!("{}ms", took.as_millis())
+    } else {
+        elapsed(took)
     }
 }

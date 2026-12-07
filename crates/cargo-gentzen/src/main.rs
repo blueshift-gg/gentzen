@@ -1,6 +1,7 @@
 //! `cargo gentzen`: runs every tactic and prints one report of what is proved, checked, sampled
 //! or refuted.
 
+mod cert;
 mod kani;
 mod progress;
 mod report;
@@ -8,6 +9,7 @@ mod report;
 use std::{
     collections::{BTreeMap, BTreeSet},
     process::{Command, ExitCode},
+    time::{Duration, Instant},
 };
 
 use kani::{doctor, merge_proofs, run_kani};
@@ -16,14 +18,17 @@ use report::{Entry, failing, merge, print_report, split_marked};
 
 const USAGE: &str = "usage: cargo gentzen [--by TACTICS] [--timeout SECS] [FILTER]
        cargo gentzen doctor
+       cargo gentzen certs
 
   Checks every #[gentzen::theorem] and prints one report: proved, checked, sampled or refuted.
+  Writes a cert per passing theorem to target/gentzen/certs, binding it to the code it holds for.
 
   --by TACTICS     only theorems whose `by = ..` is one of these, comma-separated,
                    e.g. `--by decide,exhaust,plausible` (no solver) or `--by bv_decide,induction` (Kani proofs)
   --timeout SECS   Kani limit per proof, default 300; 0 = none. Timed out = inconclusive
   FILTER           only theorems whose name contains it, e.g. `alpenglow` or `package/module::fn`
-  doctor           check that Kani, which proves bv_decide and induction theorems, can run here";
+  doctor           check that Kani, which proves bv_decide and induction theorems, can run here
+  certs            check every cert against the code now, proving nothing: valid, stale or broken";
 
 const DEFAULT_TIMEOUT_SECS: u64 = 300;
 
@@ -76,6 +81,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         [command] if command == "doctor" && by.is_none() => return doctor(),
+        [command] if command == "certs" && by.is_none() => return cert::check_certs(),
         [] | [_] => {}
         _ => {
             eprintln!("{USAGE}");
@@ -83,6 +89,8 @@ fn main() -> ExitCode {
         }
     }
     let filter = args.first().map(String::as_str);
+    // The whole run, build included: what the report's runtime shows.
+    let started = Instant::now();
 
     let (mut report, mut docs) = (BTreeMap::new(), BTreeMap::new());
     let Some(mut packages) = theorem_packages() else {
@@ -153,7 +161,9 @@ fn main() -> ExitCode {
         [package] => format!("{package}/"),
         _ => String::new(),
     };
-    print_report(&report, &docs, &prefix);
+    print_report(&report, &docs, &prefix, started.elapsed());
+    // After the report: certs only record verdicts, and never change whether the run passed.
+    cert::write_certs(&report);
     let failed = report.values().any(|entry| failing(&entry.status));
     if ok && !failed {
         ExitCode::SUCCESS
@@ -282,9 +292,24 @@ fn run_tests(
     let mut cmd = Command::new("cargo");
     cmd.args(["test", "-q", "--no-fail-fast"])
         .args(&packages)
-        .args(["--", "--exact"]);
+        // `--format pretty` overrides the `--quiet` cargo forwards, so libtest prints one
+        // `test <name> ... <result>` line per finished theorem for the spinner to show.
+        .args(["--", "--exact", "--format", "pretty"]);
     cmd.args(tests).env("GENTZEN_REPORT", &dir);
-    let Some(output) = progress::run("checking theorems", &mut cmd, |_, _| {}) else {
+    let total = tests.len();
+    let mut done = 0;
+    let checking = progress::run("checking theorems", &mut cmd, |line, ticker| {
+        let Some((name, _)) = line
+            .strip_prefix("test ")
+            .and_then(|rest| rest.split_once(" ... "))
+        else {
+            return;
+        };
+        done += 1;
+        let shown = split_marked(name).map_or_else(|| name.to_owned(), |(_, shown)| shown);
+        ticker.set(&format!("checking theorems {done}/{total} · {shown}"));
+    });
+    let Some(output) = checking else {
         return false;
     };
     let ran = format!("{} theorems", tests.len());
@@ -320,6 +345,14 @@ fn run_tests(
             match status {
                 "doc" => drop(docs.insert(name.to_owned(), detail.to_owned())),
                 "uses" => drop(uses.insert(name.to_owned(), detail.to_owned())),
+                // Follows the verdict it times; a name recorded twice adds both.
+                "time" => {
+                    let secs = detail.parse().ok();
+                    let took = secs.and_then(|secs| Duration::try_from_secs_f64(secs).ok());
+                    if let (Some(took), Some(entry)) = (took, report.get_mut(name)) {
+                        entry.took = Some(entry.took.unwrap_or_default() + took);
+                    }
+                }
                 _ => merge(report, name, status, tactic, detail),
             }
         } else {

@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 bolero-generator.workspace = true
+serde.workspace = true
 
 [lints]
 workspace = true
