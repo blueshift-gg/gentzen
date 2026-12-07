@@ -8,6 +8,7 @@ use fn_dsa_sign::{DomainContext, SigningKey, SigningKey512, signature_size};
 use fn_dsa_vrfy::{VerifyingKey, VerifyingKey512};
 use gentzen::assume;
 use rand_chacha::ChaCha20Rng;
+use rand_core::RngCore;
 use rand_core::SeedableRng;
 
 fn gen_keypair(seed: [u8; 32]) -> (SigningKey512, VerifyingKey512, ChaCha20Rng) {
@@ -62,6 +63,44 @@ fn wrong_key_rejected(seed: [u8; 32], message: [u8; 32], wrong_message: [u8; 32]
     let mut sig = [0u8; signature_size(FN_DSA_LOGN_512)];
     sign_key1.sign(&mut rng, &ctx, &HASH_ID_SHA256, &message, &mut sig); // sign with key1
     !vrfy_key2.verify(&sig, &ctx, &HASH_ID_SHA256, &wrong_message) // verify with key2
+}
+
+/// Same message, different domain context / hash id → reject
+#[gentzen::theorem(by = plausible, runs = 100)]
+fn wrong_context_detected(seed: [u8; 32], message: [u8; 32]) -> bool {
+    let (mut sign_key, vrfy_key, mut rng) = gen_keypair(seed);
+    let ctx_1 = DomainContext(b"gentzen");
+    let ctx_2 = DomainContext(b"wrongctx");
+    let mut sig = [0u8; signature_size(FN_DSA_LOGN_512)];
+    sign_key.sign(&mut rng, &ctx_1, &HASH_ID_SHA256, &message, &mut sig); // sign with ctx1
+    !vrfy_key.verify(&sig, &ctx_2, &HASH_ID_SHA256, &message) // verify with ctx2, should fail as ctx is different
+}
+
+/// Flipping any one bit of the signature → reject (or decode error)
+#[gentzen::theorem(by = plausible, runs = 100)]
+fn bitflip_rejected(seed: [u8; 32], message: [u8; 32]) -> bool {
+    let (mut sign_key, vrfy_key, mut rng) = gen_keypair(seed);
+    let ctx = DomainContext(b"gentzen");
+    let mut sig = [0u8; signature_size(FN_DSA_LOGN_512)];
+    sign_key.sign(&mut rng, &ctx, &HASH_ID_SHA256, &message, &mut sig);
+    let random_index = (rng.next_u32() as usize) % sig.len(); // generate a random index
+    sig[random_index] ^= 0x01; // flip the first bit of the signature
+    !vrfy_key.verify(&sig, &ctx, &HASH_ID_SHA256, &message)
+}
+
+/// The verifying key re-derived from the signing key equals the one keygen output
+#[gentzen::theorem(by = plausible, runs = 100)]
+fn vk_from_sk(seed: [u8; 32]) -> bool {
+    let mut rng = ChaCha20Rng::from_seed(seed);
+    let mut kg = KeyPairGeneratorStandard::default();
+    let mut sk = [0u8; sign_key_size(FN_DSA_LOGN_512)];
+    let mut vk = [0u8; vrfy_key_size(FN_DSA_LOGN_512)];
+    kg.keygen(FN_DSA_LOGN_512, &mut rng, &mut sk, &mut vk);
+    let sign_key = SigningKey512::decode(&sk).unwrap();
+
+    let mut rederived_vrfy_key = [0u8; vrfy_key_size(FN_DSA_LOGN_512)];
+    sign_key.to_verifying_key(&mut rederived_vrfy_key);
+    rederived_vrfy_key == vk
 }
 
 const Q: u16 = 12289;

@@ -4,8 +4,7 @@
 use std::{
     io::{BufRead, BufReader, IsTerminal, Read, Write},
     process::{Command, ExitStatus, Stdio},
-    sync::{Arc, Mutex, OnceLock},
-    thread::JoinHandle,
+    sync::{Mutex, MutexGuard, Once, OnceLock, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -61,81 +60,156 @@ pub fn elapsed(duration: Duration) -> String {
     }
 }
 
-struct State {
+/// One running task on the spinner line.
+struct Task {
+    id: u64,
     label: String,
     since: Instant,
-    done: bool,
 }
 
-/// A spinner line with the current task and its elapsed time, redrawn in place.
-pub struct Ticker {
-    state: Arc<Mutex<State>>,
-    thread: Option<JoinHandle<()>>,
+/// Every running task, each on its own spinner line, kept as a block below all other output.
+/// Its lock also orders that output, so a message from one thread never lands inside the block.
+struct Board {
+    tasks: Vec<Task>,
+    next_id: u64,
+    /// Lines of the block on screen, the cursor on the last; erased before printing.
+    drawn: usize,
+    /// Spinner frame, advanced by the renderer.
+    frame: usize,
+}
+
+static BOARD: Mutex<Board> = Mutex::new(Board {
+    tasks: Vec::new(),
+    next_id: 0,
+    drawn: 0,
+    frame: 0,
+});
+
+static RENDERER: Once = Once::new();
+
+fn board() -> MutexGuard<'static, Board> {
+    BOARD.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+/// A line wider than the terminal wraps, and erasing the block would leave stale rows behind.
 const MAX_LABEL: usize = 60;
+/// Task lines drawn; the rest are counted on one more line. Keeps the block within the screen,
+/// where moving the cursor up still reaches its top.
+const MAX_SHOWN: usize = 8;
+
+impl Board {
+    /// Erases the block so the next output starts where its first line was.
+    fn clear(&mut self) {
+        if self.drawn == 0 {
+            return;
+        }
+        if self.drawn > 1 {
+            print!("\x1b[{}A", self.drawn - 1);
+        }
+        print!("\r\x1b[J");
+        let _ = std::io::stdout().flush();
+        self.drawn = 0;
+    }
+
+    /// Redraws the block: one spinner line per task, its label and elapsed time.
+    fn draw(&mut self) {
+        if !live() {
+            return;
+        }
+        self.clear();
+        let frame = cyan(FRAMES[self.frame % FRAMES.len()]);
+        let mut lines: Vec<String> = self
+            .tasks
+            .iter()
+            .take(MAX_SHOWN)
+            .map(|task| {
+                let label: String = task.label.chars().take(MAX_LABEL).collect();
+                format!("  {frame} {label} {}", dim(&elapsed(task.since.elapsed())))
+            })
+            .collect();
+        if self.tasks.len() > MAX_SHOWN {
+            let more = format!("+{} more", self.tasks.len() - MAX_SHOWN);
+            lines.push(format!("    {}", dim(&more)));
+        }
+        // No newline after the last line: the cursor stays inside the block.
+        print!("{}", lines.join("\n"));
+        let _ = std::io::stdout().flush();
+        self.drawn = lines.len();
+    }
+}
+
+/// Prints `text` and a newline to stdout, above the spinners.
+pub fn say(text: &str) {
+    let mut board = board();
+    board.clear();
+    println!("{text}");
+    board.draw();
+}
+
+/// Prints `text` as is to stderr, above the spinners.
+pub fn say_err(text: &str) {
+    let mut board = board();
+    board.clear();
+    eprint!("{text}");
+    let _ = std::io::stderr().flush();
+    board.draw();
+}
+
+/// A running task with its own spinner line and elapsed time; dropping it ends the task.
+pub struct Ticker {
+    id: u64,
+}
+
+/// Animates the spinners until the process exits.
+fn draw_forever() {
+    loop {
+        std::thread::sleep(Duration::from_millis(100));
+        let mut board = board();
+        if !board.tasks.is_empty() {
+            board.frame += 1;
+            board.draw();
+        }
+    }
+}
 
 impl Ticker {
     pub fn start(label: &str) -> Self {
-        let state = Arc::new(Mutex::new(State {
+        let mut board = board();
+        let id = board.next_id;
+        board.next_id += 1;
+        board.tasks.push(Task {
+            id,
             label: label.to_owned(),
             since: Instant::now(),
-            done: false,
-        }));
-        if !live() {
-            println!("  {label}…");
-            return Self {
-                state,
-                thread: None,
-            };
-        }
-        let shared = Arc::clone(&state);
-        let thread = std::thread::spawn(move || {
-            for frame in FRAMES.iter().cycle() {
-                std::thread::sleep(Duration::from_millis(100));
-                let state = shared
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                if state.done {
-                    break;
-                }
-                // A line wider than the terminal wraps and `\x1b[2K` would leave stale rows behind.
-                let label: String = state.label.chars().take(MAX_LABEL).collect();
-                print!(
-                    "\r\x1b[2K  {} {label} {}",
-                    cyan(frame),
-                    dim(&elapsed(state.since.elapsed()))
-                );
-                let _ = std::io::stdout().flush();
-            }
         });
-        Self {
-            state,
-            thread: Some(thread),
+        if live() {
+            RENDERER.call_once(|| drop(std::thread::spawn(draw_forever)));
+            board.draw();
+        } else {
+            println!("  {label}…");
         }
+        Self { id }
     }
 
-    /// Switches the spinner to a new task and restarts its timer (silent when not live).
+    /// Switches this task to a new label and restarts its timer (silent when not live).
     pub fn set(&self, label: &str) {
-        let mut state = self.lock();
-        (state.label, state.since) = (label.to_owned(), Instant::now());
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
-        self.state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        let mut board = board();
+        if let Some(task) = board.tasks.iter_mut().find(|task| task.id == self.id) {
+            (task.label, task.since) = (label.to_owned(), Instant::now());
+        }
     }
 }
 
 impl Drop for Ticker {
     fn drop(&mut self) {
-        self.lock().done = true;
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-            print!("\r\x1b[2K");
-            let _ = std::io::stdout().flush();
+        let mut board = board();
+        board.tasks.retain(|task| task.id != self.id);
+        // Its line goes now; the others stay.
+        if board.tasks.is_empty() {
+            board.clear();
+        } else {
+            board.draw();
         }
     }
 }
@@ -149,7 +223,7 @@ pub struct Run {
 
 impl Run {
     pub fn dump(&self) {
-        eprint!("{}{}", self.stdout, self.stderr);
+        say_err(&format!("{}{}", self.stdout, self.stderr));
     }
 }
 
@@ -162,7 +236,7 @@ pub fn run(label: &str, cmd: &mut Command, mut on_line: impl FnMut(&str, &Ticker
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .inspect_err(|err| eprintln!("cannot run {label}: {err}"))
+        .inspect_err(|err| say_err(&format!("cannot run {label}: {err}\n")))
         .ok()?;
     let mut stderr_pipe = child.stderr.take().expect("stderr is piped");
     // Drain stderr on its own thread so a full pipe cannot block the child.
@@ -187,7 +261,7 @@ pub fn run(label: &str, cmd: &mut Command, mut on_line: impl FnMut(&str, &Ticker
             }
             Err(err) => {
                 drop(ticker);
-                eprintln!("cannot read {label} output: {err}");
+                say_err(&format!("cannot read {label} output: {err}\n"));
                 let _ = child.kill();
                 let _ = child.wait();
                 return None;
@@ -196,7 +270,7 @@ pub fn run(label: &str, cmd: &mut Command, mut on_line: impl FnMut(&str, &Ticker
     }
     let status = child
         .wait()
-        .inspect_err(|err| eprintln!("cannot wait for {label}: {err}"))
+        .inspect_err(|err| say_err(&format!("cannot wait for {label}: {err}\n")))
         .ok()?;
     drop(ticker);
     Some(Run {

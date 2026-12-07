@@ -40,49 +40,77 @@ const NOT_INDUCTIVE: &str = "is not inductive";
 /// How to see the input of a refuted Kani proof.
 const PLAYBACK: &str = "rerun `cargo kani --tests --harness <name> -Z function-contracts -Z stubbing -Z concrete-playback --concrete-playback=print` for the input";
 
-/// Runs `cargo kani --tests` per package, naming results `package/module::fn` like `cargo test`
-/// does; `harnesses` lists each package's proofs to run, `None` all of them.
+/// One Kani verdict: `(package/module::fn, tactic, status, detail)`.
+pub(crate) type KaniVerdict = (String, String, &'static str, String);
+
+/// Runs `cargo kani --tests` for every package at once, naming results `package/module::fn` like
+/// `cargo test` does; `harnesses` lists each package's proofs to run, `None` all of them. Returns
+/// `false` if Kani itself failed, and the verdicts for `merge_proofs`.
 pub(crate) fn run_kani(
     packages: &[String],
     harnesses: Option<&BTreeMap<String, Vec<String>>>,
     timeout_secs: u64,
-    report: &mut BTreeMap<String, Entry>,
     required: bool,
-) -> bool {
+) -> (bool, Vec<KaniVerdict>) {
     if kani_version().is_none() {
         let (mark, verb) = if required {
             (red("✗"), "cannot prove bv_decide or induction theorems")
         } else {
             (yellow("~"), "skipped Kani")
         };
-        println!("  {mark} {verb}: Kani is not installed ({KANI_INSTALL})");
-        return !required;
+        progress::say(&format!(
+            "  {mark} {verb}: Kani is not installed ({KANI_INSTALL})"
+        ));
+        return (!required, Vec::new());
     }
-    let mut ok = true;
-    for package in packages {
+    let jobs = packages.iter().filter_map(|package| {
         let names = harnesses.map(|h| h.get(package).map_or(&[][..], Vec::as_slice));
-        if names.is_some_and(<[String]>::is_empty) {
-            continue;
+        (!names.is_some_and(<[String]>::is_empty)).then_some((package.as_str(), names))
+    });
+    // Live lines name the package only when there is more than one.
+    let multiple = packages.len() > 1;
+    // Every package shares `target/kani`, so cargo builds them one at a time; their proofs run
+    // in parallel.
+    std::thread::scope(|scope| {
+        let runs: Vec<_> = jobs
+            .map(|(package, names)| {
+                scope.spawn(move || {
+                    let shown_package = if multiple {
+                        format!("{package}/")
+                    } else {
+                        String::new()
+                    };
+                    run_kani_package(package, &shown_package, names, timeout_secs)
+                })
+            })
+            .collect();
+        let (mut ok, mut verdicts) = (true, Vec::new());
+        // Joined in package order, so the merged report does not depend on which finished first.
+        for run in runs {
+            let (package_ok, package_verdicts) = run
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            ok &= package_ok;
+            verdicts.extend(package_verdicts);
         }
-        // Live lines name the package only when there is more than one.
-        let shown_package = if packages.len() > 1 {
-            format!("{package}/")
-        } else {
-            String::new()
-        };
-        ok &= run_kani_package(package, &shown_package, names, timeout_secs, report);
-    }
-    ok
+        (ok, verdicts)
+    })
 }
 
-/// One package's Kani run; `false` if Kani itself failed.
+/// Merges `run_kani`'s verdicts into the report; after `cargo test`'s, which they replace.
+pub(crate) fn merge_proofs(report: &mut BTreeMap<String, Entry>, verdicts: &[KaniVerdict]) {
+    for (name, tactic, status, detail) in verdicts {
+        merge_kani(report, name, status, tactic, detail);
+    }
+}
+
+/// One package's Kani run: `false` if Kani itself failed, and its verdicts.
 fn run_kani_package(
     package: &str,
     shown_package: &str,
     harnesses: Option<&[String]>,
     timeout_secs: u64,
-    report: &mut BTreeMap<String, Entry>,
-) -> bool {
+) -> (bool, Vec<KaniVerdict>) {
     let mut cmd = Command::new("cargo");
     // Contracts and `uses` (stub_verified) need these; they change nothing for other proofs.
     cmd.args(["kani", "--tests", "-p", package]);
@@ -103,7 +131,12 @@ fn run_kani_package(
         }
     }
     // The spinner names the proof in progress; verdicts appear only in the report.
-    let output = progress::run("building for Kani", &mut cmd, |line, ticker| {
+    let building = if shown_package.is_empty() {
+        "building for Kani".to_owned()
+    } else {
+        format!("building {package} for Kani")
+    };
+    let output = progress::run(&building, &mut cmd, |line, ticker| {
         let line = line.trim();
         if let Some(name) = line
             .strip_prefix("Checking harness ")
@@ -116,32 +149,32 @@ fn run_kani_package(
         }
     });
     let Some(output) = output else {
-        return false;
+        return (false, Vec::new());
     };
     let (stdout, stderr) = (&output.stdout, &output.stderr);
     let results = parse_kani(stdout);
-    for (name, tactic, status, detail) in &results {
-        merge_kani(report, &format!("{package}/{name}"), status, tactic, detail);
-    }
     // A non-zero exit is explained only by a harness that failed; anything else is a tool error.
-    if !output.status.success() && !results.iter().any(|(_, _, status, _)| failing(status)) {
-        println!(
+    let ok = output.status.success() || results.iter().any(|(_, _, status, _)| failing(status));
+    if !ok {
+        progress::say(&format!(
             "  {} cargo kani failed for {package} {}",
             red("✗"),
             dim(&elapsed(output.took))
-        );
+        ));
         output.dump();
         if stdout.contains("duplicate lang item")
             || stderr.contains("duplicate lang item")
             || stderr.contains("build-std")
         {
-            eprintln!(
-                "hint: a parent .cargo/config.toml likely sets `[unstable] build-std`; run `cargo gentzen doctor`"
+            progress::say_err(
+                "hint: a parent .cargo/config.toml likely sets `[unstable] build-std`; run `cargo gentzen doctor`\n",
             );
         }
-        return false;
     }
-    true
+    let verdicts = results.into_iter().map(|(name, tactic, status, detail)| {
+        (format!("{package}/{name}"), tactic, status, detail)
+    });
+    (ok, verdicts.collect())
 }
 
 /// Kani's proof replaces `cargo test`'s sample of the same theorem, and nothing else.
