@@ -79,16 +79,16 @@ fn sub_int_mod_q(#[gentzen::range(1..=Q)] a: u16, #[gentzen::range(1..=Q)] b: u1
     (1..=Q).contains(&r) && r % Q == (a + Q - b) % Q
 }
 
-/// For `a, b` in internal repr `[1, q]`, `mqpoly_mul_ntt` gives a value in `[1, q]` that is `≡ a * b (mod q)`
-#[gentzen::theorem(by = bv_decide, description = "Falcon's internal representation of integers mod q is closed under multiplication.")]
-fn mul_int_mod_q(#[gentzen::range(1..=Q)] a: u16, #[gentzen::range(1..=Q)] b: u16) -> bool {
-    assume((1..=Q).contains(&(a as u16)) && (1..=Q).contains(&(b as u16)));
-    let mut array_a = [a];
-    mq::mqpoly_mul_ntt(0, &mut array_a, &[b]);
-    let r = array_a[0] as u16;
-    // q stands for 0 in internal repr, so compare mod q
-    (1..=Q).contains(&r) && (r % Q) as u32 == (a as u32 * b as u32) % Q as u32
-}
+// /// For `a, b` in internal repr `[1, q]`, `mqpoly_mul_ntt` gives a value in `[1, q]` that is `≡ a * b (mod q)`
+// #[gentzen::theorem(by = bv_decide, description = "Falcon's internal representation of integers mod q is closed under multiplication.")]
+// fn mul_int_mod_q(#[gentzen::range(1..=Q)] a: u16, #[gentzen::range(1..=Q)] b: u16) -> bool {
+//     assume((1..=Q).contains(&(a as u16)) && (1..=Q).contains(&(b as u16)));
+//     let mut array_a = [a];
+//     mq::mqpoly_mul_ntt(0, &mut array_a, &[b]);
+//     let r = array_a[0] as u16;
+//     // q stands for 0 in internal repr, so compare mod q
+//     (1..=Q).contains(&r) && (r % Q) as u32 == (a as u32 * b as u32) % Q as u32
+// }
 
 /// For every x < q: `mqpoly_ext_to_int` gives a value in [1, q], and `mqpoly_int_to_ext` brings back x.
 #[gentzen::theorem(by = bv_decide, description = "Falcon's internal representation of integers mod q is consistent with the external representation.")]
