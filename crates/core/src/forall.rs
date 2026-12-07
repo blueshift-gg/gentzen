@@ -4,6 +4,8 @@ use std::fmt::Debug;
 use std::marker::PhantomData;
 use std::panic::RefUnwindSafe;
 
+use bolero_generator::{TypeValueGenerator, ValueGenerator};
+
 use crate::Verdict;
 
 /// A type tactics can generate: randomly (bolero) and, under `cargo kani`, symbolically.
@@ -92,13 +94,21 @@ pub trait FnTactic {
     fn name(&self) -> &'static str;
     /// What a verdict of this tactic relies on beyond the claim, shown in the report.
     fn trusts(&self) -> &'static str;
-    fn check<A: Arbitrary, C: Claim<A>>(&self, claim: &C) -> Verdict<A>;
+    /// `inputs` yields the arguments; `#[range(..)]` narrows it, else it is every value of `A`.
+    fn check<A: Arbitrary, C: Claim<A>, G: Inputs<A>>(&self, claim: &C, inputs: &G) -> Verdict<A>;
 }
+
+/// A generator of claim arguments; ranges and tuples of them qualify.
+pub trait Inputs<A>: ValueGenerator<Output = A> + RefUnwindSafe {}
+impl<A, G: ValueGenerator<Output = A> + RefUnwindSafe> Inputs<A> for G {}
 
 #[derive(Debug)]
 #[must_use = "a theorem is not checked until `.by(tactic)`"]
-pub struct Forall<A, C> {
+pub struct Forall<A, C, G = TypeValueGenerator<A>> {
     claim: C,
+    // Kani draws symbolic inputs; only sampling tactics read this.
+    #[cfg_attr(kani, allow(dead_code))]
+    inputs: G,
     args: PhantomData<fn(A)>,
 }
 
@@ -106,11 +116,22 @@ pub struct Forall<A, C> {
 pub fn forall<A: Arbitrary, C: Claim<A>>(claim: C) -> Forall<A, C> {
     Forall {
         claim,
+        inputs: bolero_generator::produce::<A>(),
         args: PhantomData,
     }
 }
 
-impl<A: Arbitrary, C: Claim<A>> Forall<A, C> {
+impl<A: Arbitrary, C: Claim<A>, G: Inputs<A>> Forall<A, C, G> {
+    /// Samples arguments from `inputs` instead of every value; the claim must still `assume`
+    /// the same bounds, since Kani ignores generators.
+    pub fn inputs<H: Inputs<A>>(self, inputs: H) -> Forall<A, C, H> {
+        Forall {
+            claim: self.claim,
+            inputs,
+            args: PhantomData,
+        }
+    }
+
     /// Discharges the theorem; under `cargo kani` every tactic becomes a symbolic proof.
     pub fn by(self, tactic: impl FnTactic) {
         #[cfg(kani)]
@@ -121,31 +142,59 @@ impl<A: Arbitrary, C: Claim<A>> Forall<A, C> {
             kani::cover!(true, "assume admits at least one input");
         }
         #[cfg(not(kani))]
-        {
-            let name =
-                crate::report::test_name().unwrap_or_else(|| std::any::type_name::<C>().to_owned());
-            // Function tactics panic on refutation; record it before the panic fails the test.
-            let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                tactic.check(&self.claim)
-            }));
-            match checked {
-                Ok(verdict) => {
-                    if let Some(failure) = verdict.report(&name, tactic.name(), tactic.trusts()) {
-                        panic!("{failure}");
-                    }
-                }
-                Err(payload) => {
-                    let message = crate::report::panic_message(&*payload);
-                    // Only a tactic's refutation message is a counterexample; other panics are errors.
-                    let status = if message.contains("theorem refuted") {
-                        "refuted"
-                    } else {
-                        "error"
-                    };
-                    crate::report::record(status, &name, tactic.name(), message);
-                    std::panic::resume_unwind(payload);
+        discharge::<A, C>(tactic.name(), tactic.trusts(), || {
+            tactic.check(&self.claim, &self.inputs)
+        });
+    }
+
+    /// Checks the claim on every input `each` yields: a proof when `each` covers every argument's
+    /// domain, as the `exhaust` tactic's product of `#[gentzen::range]`s does.
+    #[cfg(not(kani))]
+    pub fn exhaust(self, each: impl Iterator<Item = A>) {
+        discharge::<A, C>("exhaust", EXHAUST_TRUSTS, || {
+            let mut inputs = 0;
+            for args in each {
+                let shown = format!("{args:?}");
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    self.claim.holds(args)
+                })) {
+                    Ok(true) => inputs += 1,
+                    Ok(false) => panic!("theorem refuted at {shown}"),
+                    Err(payload) if payload.is::<Rejected>() => {}
+                    Err(payload) => std::panic::resume_unwind(payload),
                 }
             }
+            // A precondition that rejects everything would otherwise pass vacuously.
+            assert!(inputs > 0, "no input was accepted");
+            Verdict::Exhausted { inputs }
+        });
+    }
+}
+
+/// What an `exhaust` proof relies on beyond the claim.
+#[cfg(not(kani))]
+const EXHAUST_TRUSTS: &str = "the enumeration of every `#[gentzen::range]`";
+
+/// Runs one tactic and records its verdict; a refutation is recorded before the panic fails the test.
+#[cfg(not(kani))]
+fn discharge<A: Debug, C>(tactic: &str, trusts: &str, check: impl FnOnce() -> Verdict<A>) {
+    let name = crate::report::test_name().unwrap_or_else(|| std::any::type_name::<C>().to_owned());
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(check)) {
+        Ok(verdict) => {
+            if let Some(failure) = verdict.report(&name, tactic, trusts) {
+                panic!("{failure}");
+            }
+        }
+        Err(payload) => {
+            let message = crate::report::panic_message(&*payload);
+            // Only a tactic's refutation message is a counterexample; other panics are errors.
+            let status = if message.contains("theorem refuted") {
+                "refuted"
+            } else {
+                "error"
+            };
+            crate::report::record(status, &name, tactic, message);
+            std::panic::resume_unwind(payload);
         }
     }
 }

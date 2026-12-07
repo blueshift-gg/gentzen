@@ -6,7 +6,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use gentzen_core::{
-    Arbitrary, Claim, FnTactic, Judged, Rejected, Spec, State, Tactic, Theorem, Verdict,
+    Arbitrary, Claim, FnTactic, Inputs, Judged, Rejected, Spec, State, Tactic, Theorem, Verdict,
 };
 
 /// What every plausible verdict relies on: random inputs are only as good as their generators.
@@ -53,10 +53,10 @@ impl FnTactic for Plausible {
         TRUSTS
     }
 
-    fn check<A: Arbitrary, C: Claim<A>>(&self, claim: &C) -> Verdict<A> {
+    fn check<A: Arbitrary, C: Claim<A>, G: Inputs<A>>(&self, claim: &C, inputs: &G) -> Verdict<A> {
         let tally = Tally::default();
         if let Err(payload) = catch_unwind(AssertUnwindSafe(|| {
-            sample(self.runs, &AssertUnwindSafe(claim), &tally)
+            sample(self.runs, &AssertUnwindSafe(claim), inputs, &tally)
         })) {
             // Only a failing claim is a refutation; anything else is a bolero failure.
             if tally.refuted.load(Ordering::Relaxed) {
@@ -76,9 +76,14 @@ impl FnTactic for Plausible {
 }
 
 // Separate fn because `bolero::check!()` may `return;` early.
-fn sample<A: Arbitrary, C: Claim<A>>(runs: usize, claim: &AssertUnwindSafe<&C>, tally: &Tally) {
+fn sample<A: Arbitrary, C: Claim<A>, G: Inputs<A>>(
+    runs: usize,
+    claim: &AssertUnwindSafe<&C>,
+    inputs: &G,
+    tally: &Tally,
+) {
     bolero::check!()
-        .with_type::<A>()
+        .with_generator(inputs)
         .with_iterations(runs)
         .cloned()
         .for_each(

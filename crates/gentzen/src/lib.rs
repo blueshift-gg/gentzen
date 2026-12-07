@@ -3,7 +3,7 @@
 pub use gentzen_core::*;
 pub use gentzen_decide::{Decide, decide};
 pub use gentzen_induction::{Induction, Inductive, induction, inductive};
-pub use gentzen_macros::{Arbitrary, contract, theorem};
+pub use gentzen_macros::{Arbitrary, contract, range, theorem};
 pub use gentzen_plausible::{Plausible, plausible};
 
 /// Starts a spec from `init`; `#[gentzen::theorem(by = ..)]` names its tactic.
@@ -29,8 +29,8 @@ impl FnTactic for BvDecide {
         FnTactic::trusts(&plausible())
     }
 
-    fn check<A: Arbitrary, C: Claim<A>>(&self, claim: &C) -> Verdict<A> {
-        FnTactic::check(&plausible(), claim)
+    fn check<A: Arbitrary, C: Claim<A>, G: Inputs<A>>(&self, claim: &C, inputs: &G) -> Verdict<A> {
+        FnTactic::check(&plausible(), claim, inputs)
     }
 }
 
@@ -51,7 +51,7 @@ impl FnTactic for Contract {
         FnTactic::trusts(&plausible())
     }
 
-    fn check<A: Arbitrary, C: Claim<A>>(&self, claim: &C) -> Verdict<A> {
-        FnTactic::check(&plausible(), claim)
+    fn check<A: Arbitrary, C: Claim<A>, G: Inputs<A>>(&self, claim: &C, inputs: &G) -> Verdict<A> {
+        FnTactic::check(&plausible(), claim, inputs)
     }
 }

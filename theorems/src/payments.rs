@@ -27,9 +27,8 @@ fn round_trip_restores(alice: u64, bob: u64, amt: u64) -> bool {
 /// A fee of at most 100% never exceeds the amount it is charged on.
 // Sampled, not proved: Kani times out on the 64-bit division (u128, u64 and kissat all >120s).
 #[gentzen::theorem(by = plausible)]
-fn fee_never_exceeds_amount(amount: u64, bps: u16) -> bool {
-    // Only fee rates up to 100% are meaningful.
-    assume(bps <= 10_000);
+// Only fee rates up to 100% are meaningful.
+fn fee_never_exceeds_amount(amount: u64, #[gentzen::range(0..=10_000)] bps: u16) -> bool {
     fee(amount, bps) <= amount
 }
 

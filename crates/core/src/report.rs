@@ -154,6 +154,9 @@ impl<S: Debug> Verdict<S> {
             Verdict::Bounded { states, depth } => {
                 ("~", "bounded", format!("{states} states, depth ≤ {depth}"))
             }
+            Verdict::Exhausted { inputs } => {
+                ("✓", "proved", format!("all {inputs} inputs, by exhaustion"))
+            }
             Verdict::Sampled { runs } => ("~", "sampled", format!("{runs} runs")),
             Verdict::Sorry { reason } => ("?", "sorry", reason.clone()),
             Verdict::Inconclusive { states } => (
