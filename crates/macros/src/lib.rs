@@ -31,7 +31,8 @@ use proc_macro_crate::{FoundCrate, crate_name};
 ///   arguments.
 /// - `by = exhaust` checks every input in the product of the arguments' ranges: a proof by
 ///   exhaustion, for domains too small to need a solver (`#[gentzen::range]` on every argument).
-/// - `by = bv_decide` and `by = induction` also make the theorem a Kani proof.
+/// - `by = bv_decide` and `by = induction` also make the theorem a Kani proof; `unwind = 50` bounds
+///   its loops; a bound too low leaves the proof inconclusive, not refuted.
 /// - The report describes it with `description = ".."`, else the doc comment's first paragraph.
 /// - The fn stays as written; a generated test, named after the tactic, calls it.
 #[proc_macro_attribute]

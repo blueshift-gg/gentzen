@@ -123,6 +123,7 @@ pub(crate) fn print_report(
             .map_or((name.as_str(), None), |(t, p)| (t, Some(p)));
         theorems.entry(theorem).or_default().push((property, entry));
     }
+    let fns = theorems.len();
     for (theorem, rows) in theorems {
         let doc = docs
             .get(theorem)
@@ -141,7 +142,11 @@ pub(crate) fn print_report(
     let summary = if summary.is_empty() {
         "no theorems found".to_owned()
     } else {
-        summary.join(&dim(" · "))
+        let properties: usize = counts.values().sum();
+        format!(
+            "{fns} theorems, {properties} properties: {}",
+            summary.join(&dim(" · "))
+        )
     };
     println!("  {summary} {}", dim(&format!("in {}", elapsed(took))));
 }

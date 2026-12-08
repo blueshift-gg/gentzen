@@ -30,6 +30,9 @@ pinocchio-vault = { path = "solana-programs/pinocchio-vault", features = [
     "no-entrypoint",
 ] }
 solana-system-interface = { version = "3.2", features = ["bincode"] }
+# Builds and signs Vector instructions; its Ed25519 program's `.so` is in tests/fixtures.
+vector-core = { git = "https://github.com/blueshift-gg/vector", rev = "9a4d9265b114c3f8115ec4995e49765a8dc61240" }
+ed25519-dalek = "=2.1.1"
 
 [lints]
 workspace = true
