@@ -8,6 +8,7 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
     let Settings {
         tactic,
         uses,
+        unwind,
         options,
         description,
     } = match settings(attr) {
@@ -109,13 +110,19 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
             "`uses` swaps a fn for its proved contract in Kani proofs: `by = bv_decide` or `induction`",
         );
     }
+    if unwind.is_some() && !proves {
+        return error("`unwind` bounds the loops of a Kani proof: `by = bv_decide` or `induction`");
+    }
+    let unwind = unwind.map_or_else(String::new, |n| {
+        format!("#[cfg_attr(kani, kani::unwind({n}))]")
+    });
     // Kani replaces each call with the contract, which `cargo gentzen` names in the trust base.
     let stubs: String = uses
         .iter()
         .map(|function| format!("#[cfg_attr(kani, kani::stub_verified({function}))]"))
         .collect();
     let kani = if proves {
-        format!("#[cfg_attr(kani, kani::proof)] {stubs}")
+        format!("#[cfg_attr(kani, kani::proof)] {unwind} {stubs}")
     } else {
         String::new()
     };
@@ -274,13 +281,16 @@ struct Settings {
     tactic: Option<String>,
     /// Functions whose proved contract a Kani proof uses instead of their body.
     uses: Vec<String>,
+    /// Kani's loop bound: an integer literal.
+    unwind: Option<u32>,
     /// `.key(value)` builder calls on the tactic.
     options: String,
     /// A string literal.
     description: Option<String>,
 }
 
-/// `key = value, ..`: `by` names the tactic, `description` is a string, any other key is an option.
+/// `key = value, ..`: `by` names the tactic, `description` is a string, `uses` and `unwind` go to
+/// Kani, and any other key is an option.
 fn settings(attr: TokenStream) -> Result<Settings, &'static str> {
     let mut tokens: Vec<TokenTree> = attr.into_iter().collect();
     if matches!(tokens.last(), Some(TokenTree::Punct(comma)) if comma.as_char() == ',') {
@@ -292,6 +302,7 @@ fn settings(attr: TokenStream) -> Result<Settings, &'static str> {
     let mut settings = Settings {
         tactic: None,
         uses: Vec::new(),
+        unwind: None,
         options: String::new(),
         description: None,
     };
@@ -333,6 +344,15 @@ fn settings(attr: TokenStream) -> Result<Settings, &'static str> {
             }
             ("description", [TokenTree::Literal(_)]) => return Err("`description` is given twice"),
             ("description", _) => return Err("`description` takes a string literal"),
+            ("unwind", _) if settings.unwind.is_some() => return Err("`unwind` is given twice"),
+            ("unwind", value) => {
+                let bound = match value {
+                    [TokenTree::Literal(n)] => unwind_bound(n),
+                    _ => None,
+                };
+                settings.unwind =
+                    Some(bound.ok_or("`unwind` takes an integer, e.g. `unwind = 50`")?);
+            }
             ("uses", [TokenTree::Ident(function)]) => settings.uses.push(function.to_string()),
             ("uses", _) => {
                 return Err(
@@ -405,4 +425,12 @@ fn outer_attributes(tokens: &[TokenTree]) -> Vec<Attribute> {
             _ => None,
         })
         .collect()
+}
+
+/// `50`, `1_000`, `0x32` or `50u32` as a number, as Kani reads `kani::unwind`.
+fn unwind_bound(literal: &proc_macro::Literal) -> Option<u32> {
+    syn::parse_str::<syn::LitInt>(&literal.to_string())
+        .ok()?
+        .base10_parse()
+        .ok()
 }

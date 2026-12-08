@@ -38,7 +38,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
 ```
 
 ```sh
-cargo install --path crates/cargo-gentzen
+cargo install --locked --path crates/cargo-gentzen
 cargo install --locked kani-verifier && cargo kani setup   # for bv_decide, induction, contract
 cargo gentzen doctor
 ```
@@ -142,14 +142,16 @@ Needs `gentzen-macros` as a normal dependency; normal builds keep only the fn.
 
 | Tactic | For | Does | Verdict | Options |
 |---|---|---|---|---|
-| `bv_decide` | inputs | Kani proves every bit pattern | proved | — |
-| `induction` | `Inductive` | Kani proves base case + step | proved | — |
+| `bv_decide` | inputs | Kani proves every bit pattern | proved | `unwind` |
+| `induction` | `Inductive` | Kani proves base case + step | proved | `unwind` |
 | `contract` | `#[contract]` | Kani proves `requires ⇒ ensures` | proved | — |
 | `plausible` | inputs, specs | Random inputs (shrunk) or random walks | sampled | `runs`, `steps` |
 | `decide` | specs | BFS of every reachable state; fair-cycle search for liveness | checked | `depth`, `max_states` |
 
 Under plain `cargo test`, the Kani tactics only sample. Options go in the attribute:
-`#[gentzen::theorem(by = decide, depth = 4)]`. `description = ".."` overrides the doc comment.
+`#[gentzen::theorem(by = decide, depth = 4)]`. `unwind = n` bounds a Kani proof's loops when
+their count depends on the input; a bound too low leaves it `inconclusive`, not `refuted`.
+`description = ".."` overrides the doc comment.
 
 ## Verdicts
 
@@ -162,7 +164,7 @@ Under plain `cargo test`, the Kani tactics only sample. Options go in the attrib
 | **sorry** | Nothing, on purpose |
 | **refuted** | Counterexample (shortest trace for specs) |
 | **unreachable** | A `reachable` theorem with no witness |
-| **inconclusive** | Ran out of time or states |
+| **inconclusive** | Ran out of time or states, or past Kani's `unwind` bound |
 | **vacuous** / **error** | `assume` excluded every input / the theorem itself failed |
 
 Every passing row names what it **trusts** (like Lean's `#print axioms`). `.trusting(..)` is
@@ -223,7 +225,8 @@ fn only_the_owner_withdraws() -> Spec<Accounts> {
 
 Track every account an instruction touches. No fees, no compute limit. Keep models small: give
 wallets just above rent minimum, and use `plausible` + `action_any` for wide amounts.
-Programs live in `theorems/solana-programs/`; rebuild fixtures with `scripts/build-programs.sh`.
+Programs live in `theorems/solana-programs/`; rebuild fixtures with `scripts/build-programs.sh`,
+which also builds Blueshift Vector from a `../vector` checkout at the rev `theorems/Cargo.toml` pins.
 
 ## `cargo gentzen`
 
@@ -255,8 +258,8 @@ A selection that matches nothing fails. Plain `#[test]`s are left to `cargo test
 | `crates/macros` | `#[theorem]`, `#[contract]`, `#[derive(Arbitrary)]` |
 | `crates/solana` | Accounts, SVM, rent |
 | `crates/cargo-gentzen` | The CLI and certificates |
-| `theorems/` | Examples: payments, vault, Solana runtime, pinocchio vault, Alpenglow, Falcon |
-| `scripts/build-programs.sh` | Builds `theorems/solana-programs/*` into fixtures |
+| `theorems/` | Examples: payments, vault, Solana runtime, pinocchio vault, Blueshift Vector, Alpenglow, Falcon |
+| `scripts/build-programs.sh` | Builds `theorems/solana-programs/*` and Vector's Ed25519 program into fixtures |
 
 ## Lean and TLA+
 
