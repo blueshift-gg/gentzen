@@ -11,6 +11,7 @@ pub(crate) fn expand(
     let clauses =
         syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated.parse2(attr)?;
     let mut function: syn::ItemFn = syn::parse2(item)?;
+    crate::invariant::rewrite(&mut function.block)?;
     if !function.sig.generics.params.is_empty() {
         return fail(
             &function.sig.generics,

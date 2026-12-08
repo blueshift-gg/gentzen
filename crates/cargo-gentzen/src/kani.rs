@@ -38,8 +38,13 @@ const AT_INIT: &str = "fails at init";
 
 const NOT_INDUCTIVE: &str = "is not inductive";
 
+/// CBMC's checks of a `#[gentzen::invariant]`, present when a harness ran with one.
+const LOOP_INVARIANT: [&str; 2] = ["invariant before entry for loop", "invariant after step for loop"];
+/// Kani assumes the invariant in place of the loop, so a failure may start from a state no input
+/// reaches.
+const LOOP_ABSTRACTED: &str = "failed with loop invariants in place of their loops: the invariant may be too weak, or wrong; strengthen it, or find the input with concrete playback";
 /// How to see the input of a refuted Kani proof.
-const PLAYBACK: &str = "rerun `cargo kani --tests --harness <name> -Z function-contracts -Z stubbing -Z concrete-playback --concrete-playback=print` for the input";
+const PLAYBACK: &str = "rerun `cargo kani --tests --harness <name> -Z function-contracts -Z stubbing -Z loop-contracts -Z concrete-playback --concrete-playback=print` for the input";
 
 /// One Kani verdict: `(package/module::fn, tactic, status, detail, verification time)`.
 pub(crate) type KaniVerdict = (String, String, &'static str, String, Option<Duration>);
@@ -113,9 +118,10 @@ fn run_kani_package(
     timeout_secs: u64,
 ) -> (bool, Vec<KaniVerdict>) {
     let mut cmd = Command::new("cargo");
-    // Contracts and `uses` (stub_verified) need these; they change nothing for other proofs.
+    // Contracts, `uses` (stub_verified) and `#[gentzen::invariant]` need these; other proofs
+    // ignore them.
     cmd.args(["kani", "--tests", "-p", package]);
-    cmd.args(["-Z", "function-contracts", "-Z", "stubbing"]);
+    cmd.args(["-Z", "function-contracts", "-Z", "stubbing", "-Z", "loop-contracts"]);
     if timeout_secs > 0 {
         // Kani 0.68 keeps `--harness-timeout` behind its unstable-options gate.
         cmd.args([
@@ -213,7 +219,17 @@ fn merge_kani(
             ),
             None => detail.to_owned(),
         };
-        return merge_timed(report, &detail);
+        // Kani failing the theorem `cargo test` sampled is one theorem, not a name recorded twice;
+        // a failure `cargo test` already found is concrete, so it stays.
+        match report.get_mut(name) {
+            Some(existing) if !failing(&existing.status) => {
+                (existing.status, existing.tactic, existing.detail, existing.took) =
+                    (status.to_owned(), tactic.to_owned(), detail, took);
+            }
+            Some(_) => {}
+            None => merge_timed(report, &detail),
+        }
+        return;
     }
     for (_, existing) in rows {
         if !existing.ambiguous && existing.status == "sampled" {
@@ -260,6 +276,7 @@ fn induction_failure(failed: &[&str]) -> (&'static str, String) {
 fn parse_kani(text: &str) -> Vec<KaniVerdict> {
     let mut results = Vec::new();
     let (mut harness, mut status, mut vacuous, mut covered) = (None, "", false, false);
+    let mut looped = false;
     // Failed checks, e.g. "theorem 2 is not inductive"; they explain an induction failure.
     let mut failed = Vec::new();
     for line in text.lines().map(str::trim) {
@@ -267,8 +284,10 @@ fn parse_kani(text: &str) -> Vec<KaniVerdict> {
             .strip_prefix("Checking harness ")
             .and_then(|rest| rest.strip_suffix("..."))
         {
-            (harness, vacuous, covered) = (Some(name), false, false);
+            (harness, vacuous, covered, looped) = (Some(name), false, false, false);
             failed.clear();
+        } else if LOOP_INVARIANT.iter().any(|check| line.contains(check)) {
+            looped = true;
         } else if let Some(check) = line.strip_prefix("- Status: ") {
             status = check;
         } else if line.contains(KANI_COVER) {
@@ -313,6 +332,7 @@ fn parse_kani(text: &str) -> Vec<KaniVerdict> {
                     ("vacuous", "no input meets `requires`")
                 }
                 (true, true, _) => ("vacuous", "`assume` excludes every input"),
+                (false, _, true) if looped => ("inconclusive", LOOP_ABSTRACTED),
                 (false, _, true) => ("refuted", PLAYBACK),
                 (false, _, false) => (
                     "inconclusive",
@@ -321,9 +341,9 @@ fn parse_kani(text: &str) -> Vec<KaniVerdict> {
             };
             // Hand-written Kani proofs keep their own name, under the tactic `kani`.
             let (tactic, shown) = marked.unwrap_or(("kani", harness.to_owned()));
-            // A refutation leads with the check Kani saw fail, e.g. an `ensures` clause.
+            // A failure leads with the check Kani saw fail, e.g. an `ensures` clause.
             let detail = match (verdict.0, failed.first()) {
-                ("refuted", Some(check)) => format!("{check}: {}", verdict.1),
+                (_, Some(check)) => format!("{check}: {}", verdict.1),
                 _ => verdict.1.to_owned(),
             };
             results.push((shown, tactic.to_owned(), verdict.0, detail, None));
@@ -374,6 +394,16 @@ pub(crate) fn doctor() -> ExitCode {
         None => println!("  {} Kani missing: {KANI_INSTALL}", red("✗")),
     }
     let kani_ok = kani.is_some();
+    // Optional: without it `fuzz` theorems stay random samples.
+    if crate::fuzz::bolero_installed() {
+        println!("  {} cargo-bolero, for fuzz", green("✓"));
+    } else {
+        let install = crate::fuzz::BOLERO_INSTALL;
+        println!(
+            "  {} cargo-bolero missing, so `fuzz` only samples: {install}",
+            yellow("~")
+        );
+    }
     let blocking = std::env::current_dir()
         .ok()
         .and_then(|cwd| build_std_config(&cwd));
@@ -437,6 +467,10 @@ mod tests {
                    Failed Checks: attempt to add with overflow\n\
                    Failed Checks: an `Inductive` states no theorem\n\
                    VERIFICATION:- FAILED\n\
+                   Checking harness looped_one...\n\
+                   \t - Description: \"Check invariant after step for loop total.0\"\n\
+                   Failed Checks: attempt to add with overflow\n\
+                   VERIFICATION:- FAILED\n\
                    Checking harness unwound_one...\n\
                    Failed Checks: unwinding assertion loop 0\n\
                    VERIFICATION:- FAILED\n\
@@ -459,6 +493,7 @@ mod tests {
             ("too_weak", "induction", "refuted"),
             ("broken_at_init", "induction", "refuted"),
             ("no_theorems", "induction", "error"),
+            ("looped_one", "kani", "inconclusive"),
             ("unwound_one", "kani", "inconclusive"),
             ("slow_one", "kani", "inconclusive"),
         ];
@@ -471,7 +506,7 @@ mod tests {
         assert!(results[6].3.starts_with("theorem 2 is not inductive"));
         assert!(results[6].3.contains("strengthen"));
         assert!(results[7].3.starts_with("theorem 2 fails at init"));
-        assert!(results[10].3.contains("timed out"));
+        assert!(results[11].3.contains("timed out"));
         // Each time belongs to the harness verified just before it.
         assert_eq!(results[0].4, Some(Duration::from_millis(250)));
         assert_eq!(results[1].4, None);
@@ -484,6 +519,9 @@ mod tests {
         merge(&mut report, "twice", "sampled", "", "");
         merge(&mut report, "twice", "sampled", "", "");
         merge(&mut report, "refuted", "refuted", "", "");
+        merge(&mut report, "failed", "sampled", "", "");
+        merge_kani(&mut report, "failed", "inconclusive", "bv_decide", "", None);
+        assert!(!report["failed"].ambiguous);
         merge(&mut report, "inductive: a", "sampled", "", "");
         merge(&mut report, "inductive: b", "sampled", "", "");
         for name in ["sampled", "twice", "refuted"] {
@@ -491,7 +529,14 @@ mod tests {
         }
         // One induction proof covers every theorem of its `Inductive`.
         let took = Some(Duration::from_secs(3));
-        merge_kani(&mut report, "inductive", "proved", "induction", "kani", took);
+        merge_kani(
+            &mut report,
+            "inductive",
+            "proved",
+            "induction",
+            "kani",
+            took,
+        );
         // Each of its rows shows the proof's time.
         assert_eq!(report["inductive: a"].took, took);
         assert_eq!(report["inductive: b"].took, took);
@@ -512,6 +557,7 @@ mod tests {
             statuses,
             [
                 ("checked first", "checked"),
+                ("failed", "inconclusive"),
                 ("inductive: a", "proved"),
                 ("inductive: b", "proved"),
                 ("proved first", "checked"),

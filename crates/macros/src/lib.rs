@@ -2,6 +2,8 @@
 
 mod arbitrary;
 mod contract;
+mod invariant;
+mod laws;
 mod theorem;
 
 use proc_macro::TokenStream;
@@ -24,6 +26,9 @@ use proc_macro_crate::{FoundCrate, crate_name};
 ///
 /// #[gentzen::theorem(by = induction)]                // every reachable state, by induction
 /// fn vault() -> Inductive<Vault, Op> { inductive(..).theorem(..) }
+///
+/// #[gentzen::theorem(by = interleave)]               // threads: every interleaving
+/// fn no_lost_update() { .. thread::spawn(..) .. assert_eq!(..) }
 /// ```
 ///
 /// - `#[gentzen::range(1..=12_289)] a: u16` restricts an argument: an `assume` for every tactic,
@@ -73,6 +78,37 @@ pub fn contract(attr: TokenStream, item: TokenStream) -> TokenStream {
     }
 }
 
+/// Turns `#[gentzen::invariant(cond)]` on the fn's loops into Kani loop invariants, so Kani proves
+/// each loop for any number of iterations instead of unrolling it; other builds drop them.
+/// `#[contract]` and `#[theorem]` do the same, so their fns need no `#[invariants]`.
+///
+/// ```ignore
+/// #[gentzen_macros::invariants]
+/// pub fn total(amounts: &[u8]) -> u32 {
+///     let (mut i, mut sum) = (0, 0u32);
+///     #[gentzen::invariant(i <= amounts.len() && sum <= 255 * i as u32)]
+///     while i < amounts.len() { sum += u32::from(amounts[i]); i += 1; }
+///     sum
+/// }
+/// ```
+///
+/// Partial correctness: Kani does not check that the loop ends. `for` works only over iterators
+/// Kani supports. Kani needs `#![cfg_attr(kani, feature(stmt_expr_attributes, proc_macro_hygiene))]`
+/// at the root of the crate with the loops.
+#[proc_macro_attribute]
+pub fn invariants(attr: TokenStream, item: TokenStream) -> TokenStream {
+    if !attr.is_empty() {
+        return error(
+            "`#[invariants]` takes no arguments; put `#[gentzen::invariant(..)]` on each loop",
+        );
+    }
+    let mut function = syn::parse_macro_input!(item as syn::ItemFn);
+    match invariant::rewrite(&mut function.block) {
+        Ok(()) => quote::quote!(#function).into(),
+        Err(err) => err.to_compile_error().into(),
+    }
+}
+
 /// Lets a type be a theorem argument: random values for `plausible`, symbolic ones under Kani.
 ///
 /// ```ignore
@@ -84,6 +120,22 @@ pub fn contract(attr: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro_derive(Arbitrary)]
 pub fn derive_arbitrary(item: TokenStream) -> TokenStream {
     arbitrary::expand(item)
+}
+
+/// Makes the laws std's maps, sets and sorts assume of your impls into theorems, in a test-only
+/// module `<Type>_laws`: `eq`, `ord`, `hash` (`==` values hash the same) and `clone`.
+///
+/// ```ignore
+/// #[derive(Clone, Debug, gentzen::Arbitrary)]
+/// #[gentzen::laws(eq, ord, hash)]                    // `by = plausible` unless a `by = ..` follows
+/// struct Fraction { num: u8, den: NonZeroU8 }
+/// ```
+///
+/// Worth it for hand-written `PartialEq`, `Ord` or `Hash`; std's derives obey the laws already.
+/// Random values are rarely `==`: sample many `runs`, or prove with `by = bv_decide`.
+#[proc_macro_attribute]
+pub fn laws(attr: TokenStream, item: TokenStream) -> TokenStream {
+    laws::expand(attr, item)
 }
 
 /// How the consumer names the gentzen crate.

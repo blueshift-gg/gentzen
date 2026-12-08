@@ -86,7 +86,9 @@ pub fn run_theorem(package: &str, path: &str, doc: &str, uses: &str, body: impl 
     }
 }
 
-pub(crate) fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
+/// A panic's message, as tactics report it.
+#[doc(hidden)]
+pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
     if payload.is::<crate::Rejected>() {
         return "`assume` failed outside a `forall` claim";
     }
@@ -175,12 +177,17 @@ impl<S: Debug> Verdict<S> {
             Verdict::Exhausted { inputs } => {
                 ("✓", "proved", format!("all {inputs} inputs, by exhaustion"))
             }
+            Verdict::Interleaved { executions } => (
+                "✓",
+                "checked",
+                format!("all {executions} thread interleavings"),
+            ),
             Verdict::Sampled { runs } => ("~", "sampled", format!("{runs} runs")),
             Verdict::Sorry { reason } => ("?", "sorry", reason.clone()),
             Verdict::Inconclusive { states } => (
                 "✗",
                 "inconclusive",
-                format!("no verdict within its budget ({states} states or walks)"),
+                format!("no verdict within its budget ({states} states, walks or executions)"),
             ),
             Verdict::Refuted { trace } => {
                 let steps: Vec<_> = trace

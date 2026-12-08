@@ -2,6 +2,7 @@
 //! or refuted.
 
 mod cert;
+mod fuzz;
 mod kani;
 mod progress;
 mod report;
@@ -12,11 +13,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+use fuzz::{merge_fuzz, run_fuzz};
 use kani::{doctor, merge_proofs, run_kani};
 use progress::{dim, elapsed, green, red, yellow};
-use report::{Entry, failing, merge, print_report, split_marked};
+use report::{Entry, failing, merge, print_report, split_marked, write_json};
 
-const USAGE: &str = "usage: cargo gentzen [-v] [--by TACTICS] [--timeout SECS] [FILTER]
+const USAGE: &str = "usage: cargo gentzen [-v] [--by TACTICS] [--timeout SECS] [--fuzz-time SECS] [--json FILE] [FILTER]
        cargo gentzen doctor
        cargo gentzen certs
 
@@ -26,12 +28,16 @@ const USAGE: &str = "usage: cargo gentzen [-v] [--by TACTICS] [--timeout SECS] [
   --by TACTICS     only theorems whose `by = ..` is one of these, comma-separated,
                    e.g. `--by decide,exhaust,plausible` (no solver) or `--by bv_decide,induction` (Kani proofs)
   --timeout SECS   Kani limit per proof, default 300; 0 = none. Timed out = inconclusive
+  --fuzz-time SECS how long each `fuzz` theorem fuzzes (cargo-bolero), default 10
+  --json FILE      also write every row to FILE as JSON, for CI
   -v, --verbose    show each theorem's doc, time and evidence, and the cert and test summaries
   FILTER           only theorems whose name contains it, e.g. `alpenglow` or `package/module::fn`
-  doctor           check that Kani, which proves bv_decide and induction theorems, can run here
+  doctor           check that Kani (bv_decide, induction) and cargo-bolero (fuzz) can run here
   certs            check every cert against the code now, proving nothing: valid, stale or broken";
 
 const DEFAULT_TIMEOUT_SECS: u64 = 300;
+
+const DEFAULT_FUZZ_SECS: u64 = 10;
 
 /// Tactics whose theorems are Kani proofs; must match the macro's `kani::proof` tactics.
 const KANI_TACTICS: [&str; 3] = ["bv_decide", "induction", "contract"];
@@ -42,12 +48,23 @@ fn main() -> ExitCode {
     if args.first().is_some_and(|arg| arg == "gentzen") {
         args.remove(0);
     }
-    let (Some(timeout), Some(by)) = (
+    let (Some(timeout), Some(by), Some(fuzz_time), Some(json)) = (
         take_option(&mut args, "--timeout"),
         take_option(&mut args, "--by"),
+        take_option(&mut args, "--fuzz-time"),
+        take_option(&mut args, "--json"),
     ) else {
-        eprintln!("--timeout or --by is missing its value\n\n{USAGE}");
+        eprintln!("--timeout, --by, --fuzz-time or --json is missing its value\n\n{USAGE}");
         return ExitCode::FAILURE;
+    };
+    // libFuzzer's `-max_total_time` is at least a second.
+    let fuzz_secs = match fuzz_time.map(|secs| secs.parse::<u64>()) {
+        None => DEFAULT_FUZZ_SECS,
+        Some(Ok(secs)) if secs > 0 => secs,
+        Some(_) => {
+            eprintln!("--fuzz-time needs a positive number of seconds\n\n{USAGE}");
+            return ExitCode::FAILURE;
+        }
     };
     // Kani parses the limit as u32 seconds.
     let timeout_secs = match timeout.map(|secs| secs.parse::<u32>()) {
@@ -160,12 +177,36 @@ fn main() -> ExitCode {
         ok &= kani_ok;
         merge_proofs(&mut report, &verdicts);
     }
+    // After the tests: fuzzing uses every core, and replaces their random samples.
+    let fuzzed: Vec<(&str, &str)> = selected
+        .iter()
+        .flat_map(|(package, names)| {
+            let names = names.iter().filter(|(_, tactic)| tactic == "fuzz");
+            names.map(move |(test, _)| (package.as_str(), test.as_str()))
+        })
+        // `cargo test` already refuted these; fuzzing would only find another counterexample.
+        .filter(|(package, test)| {
+            let shown = split_marked(test).map(|(_, shown)| format!("{package}/{shown}"));
+            shown.is_none_or(|name| report.get(&name).is_none_or(|row| !failing(&row.status)))
+        })
+        .collect();
+    if !fuzzed.is_empty() {
+        let (fuzz_ok, verdicts) = run_fuzz(&fuzzed, fuzz_secs, required);
+        ok &= fuzz_ok;
+        merge_fuzz(&mut report, &verdicts);
+    }
     // Names are `package/module::fn`; with one package the prefix only adds noise.
     let prefix = match packages.as_slice() {
         [package] => format!("{package}/"),
         _ => String::new(),
     };
     print_report(&report, &docs, &prefix, started.elapsed(), verbose);
+    if let Some(path) = &json {
+        if let Err(err) = write_json(path, &report, &docs) {
+            eprintln!("cannot write {path}: {err}");
+            ok = false;
+        }
+    }
     // After the report: certs only record verdicts, and never change whether the run passed.
     cert::write_certs(&report, verbose);
     let failed = report.values().any(|entry| failing(&entry.status));

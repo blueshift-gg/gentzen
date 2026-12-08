@@ -278,6 +278,11 @@ struct Workspace {
     deps: BTreeMap<String, Vec<String>>,
 }
 
+/// The workspace's target directory, where gentzen keeps certs and fuzzing corpora.
+pub(crate) fn target_dir() -> Result<PathBuf, String> {
+    Workspace::load().map(|ws| ws.target)
+}
+
 fn items(value: &serde_json::Value) -> impl Iterator<Item = &serde_json::Value> {
     value.as_array().into_iter().flatten()
 }

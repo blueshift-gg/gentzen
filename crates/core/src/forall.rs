@@ -171,6 +171,19 @@ impl<A: Arbitrary, C: Claim<A>, G: Inputs<A>> Forall<A, C, G> {
     }
 }
 
+/// The refuting call as a test to paste: input `(1, 10001)` of `package/module::fee` reads
+/// `assert!(fee(1, 10001))`. A claim returning `()` drops the `assert!`.
+#[cfg(not(kani))]
+fn regression(name: &str, input: &str) -> String {
+    let function = name.rsplit("::").next().unwrap_or(name);
+    // A tuple's `Debug`: `(a, b)`, or `(a,)` for one argument.
+    let args = input
+        .strip_prefix('(')
+        .and_then(|rest| rest.strip_suffix(')'));
+    let args = args.map_or(input, |args| args.strip_suffix(',').unwrap_or(args));
+    format!("regression test: `assert!({function}({args}))`")
+}
+
 /// What an `exhaust` proof relies on beyond the claim.
 #[cfg(not(kani))]
 const EXHAUST_TRUSTS: &str = "the enumeration of every `#[gentzen::range]`";
@@ -178,7 +191,11 @@ const EXHAUST_TRUSTS: &str = "the enumeration of every `#[gentzen::range]`";
 /// Runs one tactic and records its verdict; a refutation is recorded before the panic fails the
 /// test.
 #[cfg(not(kani))]
-fn discharge<A: Debug, C>(tactic: &str, trusts: &str, check: impl FnOnce() -> Verdict<A>) {
+pub(crate) fn discharge<A: Debug, C>(
+    tactic: &str,
+    trusts: &str,
+    check: impl FnOnce() -> Verdict<A>,
+) {
     let name = crate::report::test_name().unwrap_or_else(|| std::any::type_name::<C>().to_owned());
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(check)) {
         Ok(verdict) => {
@@ -194,7 +211,11 @@ fn discharge<A: Debug, C>(tactic: &str, trusts: &str, check: impl FnOnce() -> Ve
             } else {
                 "error"
             };
-            crate::report::record(status, &name, tactic, message);
+            let detail = match message.split_once("theorem refuted at ") {
+                Some((_, input)) => format!("{message}; {}", regression(&name, input)),
+                None => message.to_owned(),
+            };
+            crate::report::record(status, &name, tactic, &detail);
             std::panic::resume_unwind(payload);
         }
     }

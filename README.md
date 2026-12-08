@@ -40,6 +40,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
 ```sh
 cargo install --locked --path crates/cargo-gentzen
 cargo install --locked kani-verifier && cargo kani setup   # for bv_decide, induction, contract
+cargo install cargo-bolero -f                               # for fuzz
 cargo gentzen doctor
 ```
 
@@ -64,6 +65,28 @@ fn fee_never_exceeds_amount(amount: u64, bps: u16) -> bool {
 ```
 
 Your own types work via `#[derive(Clone, Debug, gentzen::Arbitrary)]` (non-generic structs and enums).
+
+### Laws of your impls
+
+`HashMap`, `BTreeMap` and `sort` assume your `Eq`, `Ord` and `Hash` agree; nothing checks it.
+`#[gentzen::laws(..)]` makes each law a theorem, in a test-only module `<Type>_laws`:
+
+```rust
+#[derive(Clone, Debug, gentzen::Arbitrary)]
+#[gentzen::laws(eq, ord, hash, clone)]          // then any theorem setting: `by = bv_decide`, `runs = 5_000`
+struct Fraction { num: u8, den: NonZeroU8 }   // hand-written Eq, Ord, Hash: 1/2 == 2/4
+```
+
+| Law | Holds when |
+|---|---|
+| `eq` | `==` is reflexive, symmetric and transitive; `!=` is its negation |
+| `ord` | `cmp` is a total order; `partial_cmp`, `<`, `<=`, `>`, `>=` and `==` agree with it |
+| `hash` | `a == b` implies equal hashes (with `DefaultHasher`) |
+| `clone` | `a.clone() == a` |
+
+Only worth it for hand-written impls; std's derives obey the laws. Random values are rarely `==`,
+so `eq` and `hash` need many `runs` under `plausible` (even `u8` fields match ~1 in 3,000), or
+`by = bv_decide` for a Kani proof. The functions are in `gentzen::laws` for hand-written theorems.
 
 ### State machines
 
@@ -138,6 +161,52 @@ fn round_trip_restores(alice: u64, bob: u64, amt: u64) -> bool { .. }
 Kani proves the contract once (tactic `contract`); `uses = ..` lets other proofs build on it.
 Needs `gentzen-macros` as a normal dependency; normal builds keep only the fn.
 
+### Loops of any length
+
+`bv_decide` unrolls loops up to `unwind`. A loop invariant instead lets Kani prove the loop once,
+for any number of iterations: put `#[gentzen::invariant(..)]` on the loop, and `#[gentzen_macros::invariants]`
+(or `#[gentzen_macros::contract]`, `#[gentzen::theorem]`) on its fn.
+
+```rust
+#[gentzen_macros::invariants]
+pub fn total(amounts: &[u8]) -> u32 {
+    let (mut i, mut sum) = (0, 0u32);
+    #[gentzen::invariant(i <= amounts.len() && sum <= 255 * i as u32)]
+    while i < amounts.len() { sum += u32::from(amounts[i]); i += 1; }
+    sum
+}
+```
+
+The invariant must hold before each check of the loop condition; Kani proves that it does, then
+uses it in place of the loop. This is partial correctness: Kani does not check that the loop ends.
+`for` works only over iterators Kani supports, and Kani drops the label of a `for` or `while let`
+loop. Normal builds drop the invariant. Kani needs
+`#![cfg_attr(kani, feature(stmt_expr_attributes, proc_macro_hygiene))]` at the crate root.
+
+### Threads
+
+A theorem with no arguments and no return value runs threads; its asserts must hold however they
+interleave. Add `gentzen-concurrency` as a dev-dependency; the code under test must use its `sync`
+and `thread` instead of std's (swap them under `cfg(test)`), so the tactic controls every switch.
+
+```rust
+use gentzen_concurrency::{interleave, sync::{Arc, Mutex}, thread};
+
+#[gentzen::theorem(by = interleave)]
+fn locked_counter_loses_nothing() {
+    let count = Arc::new(Mutex::new(0));
+    let threads: Vec<_> = (0..2)
+        .map(|_| { let count = count.clone(); thread::spawn(move || *count.lock().unwrap() += 1) })
+        .collect();
+    threads.into_iter().for_each(|t| t.join().unwrap());
+    assert_eq!(*count.lock().unwrap(), 2);
+}
+```
+
+A refutation prints the failing schedule; `gentzen_concurrency::replay(body, schedule)` reruns
+exactly that one. Both tactics run threads one step at a time, so weak memory orderings
+(`Relaxed`, `Acquire`) are treated as sequentially consistent.
+
 ## Tactics
 
 | Tactic | For | Does | Verdict | Options |
@@ -146,9 +215,14 @@ Needs `gentzen-macros` as a normal dependency; normal builds keep only the fn.
 | `induction` | `Inductive` | Kani proves base case + step | proved | `unwind` |
 | `contract` | `#[contract]` | Kani proves `requires ⇒ ensures` | proved | — |
 | `plausible` | inputs, specs | Random inputs (shrunk) or random walks | sampled | `runs`, `steps` |
+| `fuzz` | inputs | Coverage-guided inputs (libFuzzer via cargo-bolero) for `--fuzz-time`; random under `cargo test` | sampled | `runs` (`cargo test` only) |
 | `decide` | specs | BFS of every reachable state; fair-cycle search for liveness | checked | `depth`, `max_states` |
+| `interleave` | threads | Every interleaving, depth first | checked | `executions` (bound; reaching it is inconclusive) |
+| `schedule` | threads | Random schedules with few preemptions (PCT) | sampled | `runs`, `depth` |
 
-Under plain `cargo test`, the Kani tactics only sample. Options go in the attribute:
+Under plain `cargo test`, the Kani tactics and `fuzz` only sample; `cargo gentzen` proves or fuzzes
+(each `fuzz` theorem for `--fuzz-time` seconds, keeping its corpus in `target/gentzen/fuzz`).
+Options go in the attribute:
 `#[gentzen::theorem(by = decide, depth = 4)]`. `unwind = n` bounds a Kani proof's loops when
 their count depends on the input; a bound too low leaves it `inconclusive`, not `refuted`.
 `description = ".."` overrides the doc comment.
@@ -231,7 +305,7 @@ which also builds Blueshift Vector from a `../vector` checkout at the rev `theor
 ## `cargo gentzen`
 
 ```text
-cargo gentzen [-v] [--by TACTICS] [--timeout SECS] [FILTER]
+cargo gentzen [-v] [--by TACTICS] [--timeout SECS] [--fuzz-time SECS] [--json FILE] [FILTER]
 cargo gentzen doctor
 cargo gentzen certs
 ```
@@ -242,6 +316,8 @@ cargo gentzen certs
 | `--by decide,plausible` | Only these tactics (no solver) |
 | `--by bv_decide,induction` | Only Kani proofs; missing Kani is an error |
 | `--timeout SECS` | Kani limit per proof (default 300, `0` = none) |
+| `--fuzz-time SECS` | How long each `fuzz` theorem fuzzes (default 10) |
+| `--json FILE` | Also writes every row (theorem, status, tactic, detail, seconds, doc) to FILE |
 | `-v`, `--verbose` | Each theorem's doc, time and evidence (runs, trust, witnesses), and the test and cert counts; failures always show theirs |
 | `FILTER` | Name substring, e.g. `alpenglow` or `package/module::fn` |
 | `doctor` | Checks Kani is installed and usable |
@@ -256,8 +332,9 @@ A selection that matches nothing fails. Plain `#[test]`s are left to `cargo test
 | `crates/gentzen` | The crate to depend on; defines `bv_decide` |
 | `crates/core` | `Spec`, theorems, verdicts, report |
 | `crates/{decide,plausible,induction}` | Tactics |
-| `crates/macros` | `#[theorem]`, `#[contract]`, `#[derive(Arbitrary)]` |
+| `crates/macros` | `#[theorem]`, `#[contract]`, `#[derive(Arbitrary)]`, `#[laws]` |
 | `crates/solana` | Accounts, SVM, rent |
+| `crates/concurrency` | `interleave`, `schedule`, and the `sync`/`thread` they control |
 | `crates/cargo-gentzen` | The CLI and certificates |
 | `theorems/` | Examples: payments, vault, Solana runtime, pinocchio vault, Blueshift Vector, Alpenglow, Falcon |
 | `scripts/build-programs.sh` | Builds `theorems/solana-programs/*` and Vector's Ed25519 program into fixtures |

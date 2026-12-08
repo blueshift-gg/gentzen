@@ -8,7 +8,7 @@ rust-version = "1.89"
 license.workspace = true
 publish = false
 
-# Compile-time only: `#[contract]` on `transfer`.
+# Compile-time only: `#[contract]` on `transfer`, `#[invariants]` on `total`.
 [dependencies]
 gentzen-macros.workspace = true
 
@@ -25,6 +25,8 @@ rand_chacha = "0.3"
 # Kani compiles every dependency and cannot build the SVM; theorems without `by = bv_decide` are not built under Kani.
 [target.'cfg(not(kani))'.dev-dependencies]
 gentzen-solana.workspace = true
+# Schedules threads by switching stacks, which Kani cannot build.
+gentzen-concurrency.workspace = true
 # Instruction tags only; its `.so` is in tests/fixtures.
 pinocchio-vault = { path = "solana-programs/pinocchio-vault", features = [
     "no-entrypoint",

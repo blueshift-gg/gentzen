@@ -3,8 +3,11 @@
 pub use gentzen_core::*;
 pub use gentzen_decide::{Decide, decide};
 pub use gentzen_induction::{Induction, Inductive, induction, inductive};
-pub use gentzen_macros::{Arbitrary, contract, range, theorem};
-pub use gentzen_plausible::{Plausible, plausible};
+// `laws` is both this attribute and the module below: macros and modules are separate namespaces.
+pub use gentzen_macros::{Arbitrary, contract, invariants, laws, range, theorem};
+pub use gentzen_plausible::{Fuzz, Plausible, fuzz, plausible};
+
+pub mod laws;
 
 /// Starts a spec from `init`; `#[gentzen::theorem(by = ..)]` names its tactic.
 pub fn spec<S: State>(init: S) -> Spec<S> {

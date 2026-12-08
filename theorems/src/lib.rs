@@ -2,8 +2,18 @@
 //! concurrency and distributed protocols, and `solana`; run `cargo gentzen`.
 //! Regression tests of each tactic's own verdicts live in that tactic's crate.
 
+// Kani's loop invariants (`#[gentzen::invariant]` in `total`) are attributes on loops.
+#![cfg_attr(kani, feature(stmt_expr_attributes, proc_macro_hygiene))]
+
+// Kani cannot build the thread scheduler; these are not Kani proofs.
+#[cfg(all(test, not(kani)))]
+mod counter;
+#[cfg(test)]
+mod codec;
 #[cfg(test)]
 mod dining_philosophers;
+#[cfg(test)]
+mod fraction;
 #[cfg(test)]
 mod lamports;
 #[cfg(test)]
@@ -33,6 +43,18 @@ pub fn transfer(from: u64, to: u64, amt: u64) -> Option<(u64, u64)> {
     let from = from.checked_sub(amt)?;
     let to = to.checked_add(amt)?;
     Some((from, to))
+}
+
+/// Sum of `amounts`; the invariant lets Kani prove the loop for any length, not by unrolling it.
+#[gentzen_macros::invariants]
+pub fn total(amounts: &[u8]) -> u32 {
+    let (mut i, mut sum) = (0, 0u32);
+    #[gentzen::invariant(i <= amounts.len() && sum <= 255 * i as u32)]
+    while i < amounts.len() {
+        sum += u32::from(amounts[i]);
+        i += 1;
+    }
+    sum
 }
 
 /// Fee of `bps` basis points on `amount`, rounded down.

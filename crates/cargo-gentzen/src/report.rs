@@ -106,6 +106,33 @@ fn by_status(status: &str, text: &str) -> String {
     }
 }
 
+/// Writes every row to `path` as JSON, for CI: `[{"theorem", "status", "tactic", "detail",
+/// "uses", "seconds", "doc"}]`, sorted by theorem.
+pub(crate) fn write_json(
+    path: &str,
+    report: &BTreeMap<String, Entry>,
+    docs: &BTreeMap<String, String>,
+) -> std::io::Result<()> {
+    let rows: Vec<serde_json::Value> = report
+        .iter()
+        .map(|(name, entry)| {
+            // A property row `fn: property` shares its fn's doc.
+            let theorem = name.split_once(": ").map_or(name.as_str(), |(t, _)| t);
+            serde_json::json!({
+                "theorem": name,
+                "status": entry.status,
+                "tactic": entry.tactic,
+                "detail": entry.detail,
+                "uses": entry.uses,
+                "seconds": entry.took.map(|took| took.as_secs_f64()),
+                "doc": docs.get(theorem),
+            })
+        })
+        .collect();
+    let text = serde_json::to_string_pretty(&rows).map_err(std::io::Error::other)?;
+    std::fs::write(path, text + "\n")
+}
+
 /// One line per row; `verbose` adds a heading per theorem fn with its doc, times and every
 /// row's detail. Failing rows always show their detail.
 pub(crate) fn print_report(

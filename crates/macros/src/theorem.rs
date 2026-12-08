@@ -52,7 +52,10 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
         return error("a tactic name cannot contain `__` or end in `_`");
     }
     // gentzen's own tactics need no import; options are builder calls.
-    let path = if matches!(named, "decide" | "bv_decide" | "plausible" | "induction") {
+    let path = if matches!(
+        named,
+        "decide" | "bv_decide" | "plausible" | "induction" | "fuzz"
+    ) {
         format!("{gentzen}::")
     } else {
         String::new()
@@ -74,16 +77,23 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
                 "`bv_decide` proves a claim over arguments; add the ∀ variables as fn arguments, or use `by = decide` or `plausible` for a spec",
             );
         }
+        (false, "fuzz") => {
+            return error(
+                "`fuzz` searches a claim's arguments: add the ∀ variables as fn arguments",
+            );
+        }
         (false, "induction") if !returns => {
             return error(
                 "an induction theorem returns its `Inductive`: `fn t() -> Inductive<S, A> { inductive(init, step).theorem(..) }`",
             );
         }
-        (false, _) if !returns => {
+        (false, "decide" | "plausible" | "exhaust") if !returns => {
             return error(
                 "a spec theorem returns its spec: `fn t() -> Spec<S> { spec(..).action(..).theorem(..) }`, without `.run()`",
             );
         }
+        // Neither arguments nor a spec: a body that runs threads, e.g. `by = interleave`.
+        (false, _) if !returns => format!("|| {gentzen}::threads({name}).by({by})"),
         // `Inductive::by` checks it in full; there is no `.run()`.
         (false, "induction") => format!("|| {name}().by({by})"),
         (_, "exhaust") if !options.is_empty() => {
@@ -180,6 +190,7 @@ fn ranges(item: TokenStream, exhaust: bool) -> syn::Result<(TokenStream, String,
     let Ok(mut function) = syn::parse::<syn::ItemFn>(item.clone()) else {
         return Ok((item, String::new(), TokenStream::new()));
     };
+    crate::invariant::rewrite(&mut function.block)?;
     let gentzen: proc_macro2::TokenStream = gentzen_path().parse().expect("a path parses");
     let (mut assumes, mut generators, mut types, mut ranges) =
         (Vec::<syn::Stmt>::new(), Vec::new(), Vec::new(), Vec::new());
@@ -217,7 +228,11 @@ fn ranges(item: TokenStream, exhaust: bool) -> syn::Result<(TokenStream, String,
         ranges.push(range);
     }
     if assumes.is_empty() {
-        return Ok((item, String::new(), TokenStream::new()));
+        return Ok((
+            quote::quote!(#function).into(),
+            String::new(),
+            TokenStream::new(),
+        ));
     }
     if let Some(typed) = conditional {
         return Err(syn::Error::new_spanned(

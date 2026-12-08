@@ -40,3 +40,11 @@ fn fee_is_monotonic(a: u64, b: u64, bps: u16) -> bool {
     assume(a <= b && bps <= 10_000);
     fee(a, bps) <= fee(b, bps)
 }
+
+/// 64 byte-sized amounts never sum past 64 × 255.
+///
+/// Kani proves `total`'s loop through its `#[gentzen::invariant]`, without `unwind`.
+#[gentzen::theorem(by = bv_decide)]
+fn total_is_bounded(amounts: [u8; 64]) -> bool {
+    crate::total(&amounts) <= 64 * 255
+}

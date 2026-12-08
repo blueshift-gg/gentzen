@@ -4,6 +4,7 @@ mod forall;
 mod report;
 mod spec;
 mod theorem;
+mod threads;
 
 use std::{fmt::Debug, hash::Hash};
 
@@ -11,10 +12,12 @@ pub use forall::{Arbitrary, Claim, FnTactic, Forall, Inputs, Outcome, Rejected, 
 pub use report::run_theorem;
 pub use spec::{Spec, Step};
 pub use theorem::{Judged, Predicate, Theorem};
+pub use threads::{ThreadTactic, Threads, threads};
 
 /// What `#[derive(gentzen::Arbitrary)]` expands to, so consumers depend on gentzen alone.
 #[doc(hidden)]
 pub mod __private {
+    pub use crate::report::panic_message;
     pub use bolero_generator::{Driver, TypeGenerator, produce};
     #[cfg(kani)]
     pub use kani;
@@ -82,6 +85,10 @@ pub enum Verdict<S> {
     /// The claim holds on every one of its finitely many inputs: a proof by exhaustion.
     Exhausted {
         inputs: usize,
+    },
+    /// Every schedule of a thread theorem's body holds; a model check of that one body.
+    Interleaved {
+        executions: usize,
     },
     /// Random inputs found no counterexample; evidence, not proof.
     Sampled {

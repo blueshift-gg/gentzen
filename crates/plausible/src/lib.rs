@@ -4,9 +4,13 @@
 use std::{
     cell::RefCell,
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
+use bolero::TargetLocation;
 use gentzen_core::{
     Arbitrary, Claim, FnTactic, Inputs, Judged, Rejected, Spec, State, Tactic, Theorem, Verdict,
 };
@@ -43,7 +47,8 @@ impl Plausible {
 #[derive(Default)]
 struct Tally {
     accepted: AtomicUsize,
-    refuted: AtomicBool,
+    /// The last refuting input; bolero reruns the shrunk one last.
+    refuted: Mutex<Option<String>>,
 }
 
 impl FnTactic for Plausible {
@@ -56,54 +61,134 @@ impl FnTactic for Plausible {
     }
 
     fn check<A: Arbitrary, C: Claim<A>, G: Inputs<A>>(&self, claim: &C, inputs: &G) -> Verdict<A> {
-        let tally = Tally::default();
-        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| {
-            sample(self.runs, &AssertUnwindSafe(claim), inputs, &tally)
-        })) {
-            // Only a failing claim is a refutation; anything else is a bolero failure.
-            if tally.refuted.load(Ordering::Relaxed) {
-                panic!("theorem refuted; shrunk input printed above");
-            }
-            resume_unwind(payload);
-        }
-        let accepted = tally.accepted.into_inner();
-        // A precondition that rejects everything would otherwise pass vacuously.
-        assert!(
-            accepted > 0,
-            "no generated input was accepted ({} requested)",
-            self.runs
-        );
-        Verdict::Sampled { runs: accepted }
+        check_claim(
+            location(bolero::__item_path__!(), None),
+            self.runs,
+            claim,
+            inputs,
+        )
     }
 }
 
-// Separate fn because `bolero::check!()` may `return;` early.
+/// Coverage-guided inputs: under `cargo gentzen`, libFuzzer (through cargo-bolero) for as long as
+/// `--fuzz-time` allows; under `cargo test`, random inputs like `plausible`.
+#[derive(Debug, Clone)]
+pub struct Fuzz {
+    runs: usize,
+}
+
+pub fn fuzz() -> Fuzz {
+    Fuzz { runs: 1_000 }
+}
+
+impl Fuzz {
+    /// Random runs under `cargo test`; a fuzzing run is bounded by time instead.
+    pub fn runs(mut self, runs: usize) -> Self {
+        self.runs = runs;
+        self
+    }
+}
+
+impl FnTactic for Fuzz {
+    fn name(&self) -> &'static str {
+        "fuzz"
+    }
+
+    fn trusts(&self) -> &'static str {
+        TRUSTS
+    }
+
+    fn check<A: Arbitrary, C: Claim<A>, G: Inputs<A>>(&self, claim: &C, inputs: &G) -> Verdict<A> {
+        // `cargo bolero test <name>` selects a target by its test's name; `check!()` would name it
+        // after this fn. bolero drops the first segment and the probe from `item_path`.
+        let test = std::thread::current().name().unwrap_or("main").to_owned();
+        let item_path = format!("gentzen::{test}::__bolero_item_path__");
+        let item_path = Box::leak(item_path.into_boxed_str());
+        let location = location(item_path, Some(test.replace("::", "__")));
+        // cargo-bolero is listing targets: this one is printed, and nothing is to run.
+        if !location.should_run() {
+            std::process::exit(0);
+        }
+        check_claim(location, self.runs, claim, inputs)
+    }
+}
+
+/// A bolero target in this crate, named `item_path`; its directory holds no corpus gentzen uses.
+fn location(item_path: &'static str, test_name: Option<String>) -> TargetLocation {
+    TargetLocation {
+        package_name: env!("CARGO_PKG_NAME"),
+        manifest_dir: env!("CARGO_MANIFEST_DIR"),
+        module_path: module_path!(),
+        file: file!(),
+        line: line!(),
+        item_path,
+        test_name,
+    }
+}
+
+/// Samples `claim` at `location`; a fuzzing engine never returns: it exits, or aborts on failure.
+fn check_claim<A: Arbitrary, C: Claim<A>, G: Inputs<A>>(
+    location: TargetLocation,
+    runs: usize,
+    claim: &C,
+    inputs: &G,
+) -> Verdict<A> {
+    let tally = Tally::default();
+    if let Err(payload) = catch_unwind(AssertUnwindSafe(|| {
+        sample(location, runs, &AssertUnwindSafe(claim), inputs, &tally)
+    })) {
+        // Only a failing claim is a refutation; anything else is a bolero failure.
+        if let Some(input) = tally
+            .refuted
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner)
+        {
+            panic!("theorem refuted at {input}");
+        }
+        resume_unwind(payload);
+    }
+    let accepted = tally.accepted.into_inner();
+    // A precondition that rejects everything would otherwise pass vacuously.
+    assert!(
+        accepted > 0,
+        "no generated input was accepted ({runs} requested)"
+    );
+    Verdict::Sampled { runs: accepted }
+}
+
 fn sample<A: Arbitrary, C: Claim<A>, G: Inputs<A>>(
+    location: TargetLocation,
     runs: usize,
     claim: &AssertUnwindSafe<&C>,
     inputs: &G,
     tally: &Tally,
 ) {
-    bolero::check!()
+    bolero::test(location)
         .with_generator(inputs)
         .with_iterations(runs)
         .cloned()
-        .for_each(
-            |args: A| match catch_unwind(AssertUnwindSafe(|| claim.holds(args))) {
+        .for_each(|args: A| {
+            // Formatted only on refutation, so passing runs pay a clone, not a `Debug`.
+            let kept = args.clone();
+            let refute = || {
+                let mut refuted = tally.refuted.lock().unwrap_or_else(PoisonError::into_inner);
+                *refuted = Some(format!("{kept:?}"));
+            };
+            match catch_unwind(AssertUnwindSafe(|| claim.holds(args))) {
                 Ok(true) => {
                     tally.accepted.fetch_add(1, Ordering::Relaxed);
                 }
                 Ok(false) => {
-                    tally.refuted.store(true, Ordering::Relaxed);
+                    refute();
                     panic!("claim returned false");
                 }
                 Err(payload) if payload.is::<Rejected>() => {}
                 Err(payload) => {
-                    tally.refuted.store(true, Ordering::Relaxed);
+                    refute();
                     resume_unwind(payload);
                 }
-            },
-        );
+            }
+        });
 }
 
 /// What the random walks found so far; the first refuting walk ends the search.
