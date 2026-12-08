@@ -1,6 +1,7 @@
 //! `cargo gentzen`: runs every tactic and prints one report of what is proved, checked, sampled
 //! or refuted.
 
+mod cert;
 mod kani;
 mod progress;
 mod report;
@@ -8,22 +9,26 @@ mod report;
 use std::{
     collections::{BTreeMap, BTreeSet},
     process::{Command, ExitCode},
+    time::{Duration, Instant},
 };
 
-use kani::{doctor, run_kani};
+use kani::{doctor, merge_proofs, run_kani};
 use progress::{dim, elapsed, green, red, yellow};
 use report::{Entry, failing, merge, print_report, split_marked};
 
 const USAGE: &str = "usage: cargo gentzen [--by TACTICS] [--timeout SECS] [FILTER]
        cargo gentzen doctor
+       cargo gentzen certs
 
   Checks every #[gentzen::theorem] and prints one report: proved, checked, sampled or refuted.
+  Writes a cert per passing theorem to target/gentzen/certs, binding it to the code it holds for.
 
   --by TACTICS     only theorems whose `by = ..` is one of these, comma-separated,
                    e.g. `--by decide,exhaust,plausible` (no solver) or `--by bv_decide,induction` (Kani proofs)
   --timeout SECS   Kani limit per proof, default 300; 0 = none. Timed out = inconclusive
   FILTER           only theorems whose name contains it, e.g. `alpenglow` or `package/module::fn`
-  doctor           check that Kani, which proves bv_decide and induction theorems, can run here";
+  doctor           check that Kani, which proves bv_decide and induction theorems, can run here
+  certs            check every cert against the code now, proving nothing: valid, stale or broken";
 
 const DEFAULT_TIMEOUT_SECS: u64 = 300;
 
@@ -76,6 +81,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         [command] if command == "doctor" && by.is_none() => return doctor(),
+        [command] if command == "certs" && by.is_none() => return cert::check_certs(),
         [] | [_] => {}
         _ => {
             eprintln!("{USAGE}");
@@ -83,6 +89,8 @@ fn main() -> ExitCode {
         }
     }
     let filter = args.first().map(String::as_str);
+    // The whole run, build included: what the report's runtime shows.
+    let started = Instant::now();
 
     let (mut report, mut docs) = (BTreeMap::new(), BTreeMap::new());
     let Some(mut packages) = theorem_packages() else {
@@ -111,7 +119,6 @@ fn main() -> ExitCode {
         println!("  {} no theorem matches `{}`", red("✗"), what.trim());
         return ExitCode::FAILURE;
     }
-    let mut ok = run_tests(&packages, &tests, &mut report, &mut docs);
     // With no selection Kani runs every proof, hand-written ones too; else only the chosen
     // theorems.
     let harnesses = (by.is_some() || filter.is_some()).then(|| {
@@ -126,26 +133,37 @@ fn main() -> ExitCode {
             .map(|(package, names)| (package.clone(), proved_by_kani(names)));
         by_package.collect::<BTreeMap<_, _>>()
     });
-    if harnesses
+    let wants_kani = harnesses
         .as_ref()
-        .is_none_or(|h| h.values().any(|names| !names.is_empty()))
-    {
-        // Asking for Kani theorems by `--by` or name makes a missing Kani an error.
-        let required = harnesses.is_some();
-        ok &= run_kani(
-            &packages,
-            harnesses.as_ref(),
-            timeout_secs,
-            &mut report,
-            required,
-        );
+        .is_none_or(|h| h.values().any(|names| !names.is_empty()));
+    // Asking for Kani theorems by `--by` or name makes a missing Kani an error.
+    let required = harnesses.is_some();
+    // Kani builds into its own `target/kani`, so it proves while `cargo test` samples; its
+    // verdicts merge after the tests', which they replace.
+    let (tests_ok, kani) = std::thread::scope(|scope| {
+        let kani = wants_kani.then(|| {
+            scope.spawn(|| run_kani(&packages, harnesses.as_ref(), timeout_secs, required))
+        });
+        let tests_ok = run_tests(&packages, &tests, &mut report, &mut docs);
+        let kani = kani.map(|run| {
+            run.join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        });
+        (tests_ok, kani)
+    });
+    let mut ok = tests_ok;
+    if let Some((kani_ok, verdicts)) = kani {
+        ok &= kani_ok;
+        merge_proofs(&mut report, &verdicts);
     }
     // Names are `package/module::fn`; with one package the prefix only adds noise.
     let prefix = match packages.as_slice() {
         [package] => format!("{package}/"),
         _ => String::new(),
     };
-    print_report(&report, &docs, &prefix);
+    print_report(&report, &docs, &prefix, started.elapsed());
+    // After the report: certs only record verdicts, and never change whether the run passed.
+    cert::write_certs(&report);
     let failed = report.values().any(|entry| failing(&entry.status));
     if ok && !failed {
         ExitCode::SUCCESS
@@ -267,34 +285,53 @@ fn run_tests(
     let dir = std::env::temp_dir().join(format!("gentzen-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     if let Err(err) = std::fs::create_dir_all(&dir) {
-        eprintln!("cannot create {}: {err}", dir.display());
+        progress::say_err(&format!("cannot create {}: {err}\n", dir.display()));
         return false;
     }
     // shortcut: every name goes on one command line; batch if Windows' 32k limit is ever hit.
     let mut cmd = Command::new("cargo");
     cmd.args(["test", "-q", "--no-fail-fast"])
         .args(&packages)
-        .args(["--", "--exact"]);
+        // `--format pretty` overrides the `--quiet` cargo forwards, so libtest prints one
+        // `test <name> ... <result>` line per finished theorem for the spinner to show.
+        .args(["--", "--exact", "--format", "pretty"]);
     cmd.args(tests).env("GENTZEN_REPORT", &dir);
-    let Some(output) = progress::run("checking theorems", &mut cmd, |_, _| {}) else {
+    let total = tests.len();
+    let mut done = 0;
+    let checking = progress::run("checking theorems", &mut cmd, |line, ticker| {
+        let Some((name, _)) = line
+            .strip_prefix("test ")
+            .and_then(|rest| rest.split_once(" ... "))
+        else {
+            return;
+        };
+        done += 1;
+        let shown = split_marked(name).map_or_else(|| name.to_owned(), |(_, shown)| shown);
+        ticker.set(&format!("checking theorems {done}/{total} · {shown}"));
+    });
+    let Some(output) = checking else {
         return false;
     };
     let ran = format!("{} theorems", tests.len());
     if output.status.success() {
-        println!("  {} {ran} {}", green("✓"), dim(&elapsed(output.took)));
+        progress::say(&format!(
+            "  {} {ran} {}",
+            green("✓"),
+            dim(&elapsed(output.took))
+        ));
     } else {
-        println!(
+        progress::say(&format!(
             "  {} {ran}, some failed {}",
             red("✗"),
             dim(&elapsed(output.took))
-        );
+        ));
         output.dump();
     }
     let recorded = match std::fs::read_to_string(dir.join("verdicts.tsv")) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(err) => {
-            eprintln!("cannot read recorded verdicts: {err}");
+            progress::say_err(&format!("cannot read recorded verdicts: {err}\n"));
             return false;
         }
     };
@@ -308,14 +345,22 @@ fn run_tests(
             match status {
                 "doc" => drop(docs.insert(name.to_owned(), detail.to_owned())),
                 "uses" => drop(uses.insert(name.to_owned(), detail.to_owned())),
+                // Follows the verdict it times; a name recorded twice adds both.
+                "time" => {
+                    let secs = detail.parse().ok();
+                    let took = secs.and_then(|secs| Duration::try_from_secs_f64(secs).ok());
+                    if let (Some(took), Some(entry)) = (took, report.get_mut(name)) {
+                        entry.took = Some(entry.took.unwrap_or_default() + took);
+                    }
+                }
                 _ => merge(report, name, status, tactic, detail),
             }
         } else {
             // Only a gentzen-core with another verdict format writes fewer fields.
-            println!(
+            progress::say(&format!(
                 "  {} unreadable verdicts: update gentzen and cargo-gentzen together",
                 red("✗")
-            );
+            ));
             return false;
         }
     }

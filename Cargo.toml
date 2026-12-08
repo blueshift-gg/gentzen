@@ -18,6 +18,21 @@ gentzen = { path = "crates/gentzen", version = "0.1.0" }
 gentzen-solana = { path = "crates/solana", version = "0.1.0" }
 bolero = "0.13"
 bolero-generator = "0.13"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+
+# Falcon's mul/div theorems enumerate all q² = 151M residue pairs (`by = exhaust`); unoptimized
+# that takes minutes, optimized seconds. Only the code under test is optimized: the theorems,
+# and what `exhaust` trusts, stay a normal test build. `cargo test` inherits `dev`.
+[profile.dev.package.fn-dsa-comm]
+opt-level = 3
+[profile.dev.package.fn-dsa-kgen]
+opt-level = 3
+[profile.dev.package.fn-dsa-sign]
+opt-level = 3
+[profile.dev.package.fn-dsa-vrfy]
+opt-level = 3
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

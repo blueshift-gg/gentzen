@@ -6,6 +6,7 @@ use std::{
     fs::OpenOptions,
     io::Write,
     path::Path,
+    time::Instant,
 };
 
 use crate::Verdict;
@@ -27,6 +28,9 @@ thread_local! {
     /// Verdicts (all, failing) recorded on this test thread, so `run_theorem` can check its body.
     /// shortcut: verdicts from threads the body spawns are not counted; scope them if tactics go parallel.
     static RECORDED: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    /// While a `#[gentzen::theorem]` runs: when it started or last recorded a verdict, so each
+    /// verdict's time is what its theorem spent since the one before.
+    static SINCE: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
 /// Runs a `#[gentzen::theorem]` body: checking nothing, or panicking without a recorded
@@ -61,20 +65,24 @@ pub fn run_theorem(package: &str, path: &str, doc: &str, uses: &str, body: impl 
             write("uses", &name, "", uses);
         }
         THEOREM.with(|theorem| theorem.replace(Some(name.clone())));
+        SINCE.set(Some(Instant::now()));
         let (recorded, failed) = RECORDED.with(Cell::get);
         if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) {
             THEOREM.with(|theorem| theorem.take());
             if RECORDED.with(Cell::get).1 == failed {
                 record("error", &name, "", panic_message(&*payload));
             }
+            SINCE.set(None);
             std::panic::resume_unwind(payload);
         }
         THEOREM.with(|theorem| theorem.take());
         if RECORDED.with(Cell::get).0 == recorded {
             let detail = "no theorem checked: the spec has no `.theorem(..)`";
             record("error", &name, "", detail);
+            SINCE.set(None);
             panic!("{detail}");
         }
+        SINCE.set(None);
     }
 }
 
@@ -98,9 +106,17 @@ pub(crate) fn record(status: &str, name: &str, tactic: &str, detail: &str) {
     let failed = usize::from(failing(status));
     RECORDED.with(|n| n.set((n.get().0 + 1, n.get().1 + failed)));
     write(status, name, tactic, detail);
+    // Only inside a theorem: a plain test has no start to time from.
+    if let Some(since) = SINCE.get() {
+        let now = Instant::now();
+        let secs = now.duration_since(since).as_secs_f64();
+        write("time", name, tactic, &format!("{secs}"));
+        SINCE.set(Some(now));
+    }
 }
 
-/// One `kind \t name \t tactic \t text` line; `doc` lines carry a description, not a verdict.
+/// One `kind \t name \t tactic \t text` line; `doc` lines carry a description, `time` lines the
+/// seconds the verdict just before took, not a verdict.
 /// cargo-gentzen reads these four fields.
 fn write(status: &str, name: &str, tactic: &str, detail: &str) {
     let Some(dir) = std::env::var_os("GENTZEN_REPORT") else {

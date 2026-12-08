@@ -4,6 +4,7 @@ use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
     process::{Command, ExitCode},
+    time::Duration,
 };
 
 use crate::{
@@ -40,49 +41,77 @@ const NOT_INDUCTIVE: &str = "is not inductive";
 /// How to see the input of a refuted Kani proof.
 const PLAYBACK: &str = "rerun `cargo kani --tests --harness <name> -Z function-contracts -Z stubbing -Z concrete-playback --concrete-playback=print` for the input";
 
-/// Runs `cargo kani --tests` per package, naming results `package/module::fn` like `cargo test`
-/// does; `harnesses` lists each package's proofs to run, `None` all of them.
+/// One Kani verdict: `(package/module::fn, tactic, status, detail, verification time)`.
+pub(crate) type KaniVerdict = (String, String, &'static str, String, Option<Duration>);
+
+/// Runs `cargo kani --tests` for every package at once, naming results `package/module::fn` like
+/// `cargo test` does; `harnesses` lists each package's proofs to run, `None` all of them. Returns
+/// `false` if Kani itself failed, and the verdicts for `merge_proofs`.
 pub(crate) fn run_kani(
     packages: &[String],
     harnesses: Option<&BTreeMap<String, Vec<String>>>,
     timeout_secs: u64,
-    report: &mut BTreeMap<String, Entry>,
     required: bool,
-) -> bool {
+) -> (bool, Vec<KaniVerdict>) {
     if kani_version().is_none() {
         let (mark, verb) = if required {
             (red("✗"), "cannot prove bv_decide or induction theorems")
         } else {
             (yellow("~"), "skipped Kani")
         };
-        println!("  {mark} {verb}: Kani is not installed ({KANI_INSTALL})");
-        return !required;
+        progress::say(&format!(
+            "  {mark} {verb}: Kani is not installed ({KANI_INSTALL})"
+        ));
+        return (!required, Vec::new());
     }
-    let mut ok = true;
-    for package in packages {
+    let jobs = packages.iter().filter_map(|package| {
         let names = harnesses.map(|h| h.get(package).map_or(&[][..], Vec::as_slice));
-        if names.is_some_and(<[String]>::is_empty) {
-            continue;
+        (!names.is_some_and(<[String]>::is_empty)).then_some((package.as_str(), names))
+    });
+    // Live lines name the package only when there is more than one.
+    let multiple = packages.len() > 1;
+    // Every package shares `target/kani`, so cargo builds them one at a time; their proofs run
+    // in parallel.
+    std::thread::scope(|scope| {
+        let runs: Vec<_> = jobs
+            .map(|(package, names)| {
+                scope.spawn(move || {
+                    let shown_package = if multiple {
+                        format!("{package}/")
+                    } else {
+                        String::new()
+                    };
+                    run_kani_package(package, &shown_package, names, timeout_secs)
+                })
+            })
+            .collect();
+        let (mut ok, mut verdicts) = (true, Vec::new());
+        // Joined in package order, so the merged report does not depend on which finished first.
+        for run in runs {
+            let (package_ok, package_verdicts) = run
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            ok &= package_ok;
+            verdicts.extend(package_verdicts);
         }
-        // Live lines name the package only when there is more than one.
-        let shown_package = if packages.len() > 1 {
-            format!("{package}/")
-        } else {
-            String::new()
-        };
-        ok &= run_kani_package(package, &shown_package, names, timeout_secs, report);
-    }
-    ok
+        (ok, verdicts)
+    })
 }
 
-/// One package's Kani run; `false` if Kani itself failed.
+/// Merges `run_kani`'s verdicts into the report; after `cargo test`'s, which they replace.
+pub(crate) fn merge_proofs(report: &mut BTreeMap<String, Entry>, verdicts: &[KaniVerdict]) {
+    for (name, tactic, status, detail, took) in verdicts {
+        merge_kani(report, name, status, tactic, detail, *took);
+    }
+}
+
+/// One package's Kani run: `false` if Kani itself failed, and its verdicts.
 fn run_kani_package(
     package: &str,
     shown_package: &str,
     harnesses: Option<&[String]>,
     timeout_secs: u64,
-    report: &mut BTreeMap<String, Entry>,
-) -> bool {
+) -> (bool, Vec<KaniVerdict>) {
     let mut cmd = Command::new("cargo");
     // Contracts and `uses` (stub_verified) need these; they change nothing for other proofs.
     cmd.args(["kani", "--tests", "-p", package]);
@@ -103,7 +132,12 @@ fn run_kani_package(
         }
     }
     // The spinner names the proof in progress; verdicts appear only in the report.
-    let output = progress::run("building for Kani", &mut cmd, |line, ticker| {
+    let building = if shown_package.is_empty() {
+        "building for Kani".to_owned()
+    } else {
+        format!("building {package} for Kani")
+    };
+    let output = progress::run(&building, &mut cmd, |line, ticker| {
         let line = line.trim();
         if let Some(name) = line
             .strip_prefix("Checking harness ")
@@ -116,32 +150,32 @@ fn run_kani_package(
         }
     });
     let Some(output) = output else {
-        return false;
+        return (false, Vec::new());
     };
     let (stdout, stderr) = (&output.stdout, &output.stderr);
     let results = parse_kani(stdout);
-    for (name, tactic, status, detail) in &results {
-        merge_kani(report, &format!("{package}/{name}"), status, tactic, detail);
-    }
     // A non-zero exit is explained only by a harness that failed; anything else is a tool error.
-    if !output.status.success() && !results.iter().any(|(_, _, status, _)| failing(status)) {
-        println!(
+    let ok = output.status.success() || results.iter().any(|(_, _, status, ..)| failing(status));
+    if !ok {
+        progress::say(&format!(
             "  {} cargo kani failed for {package} {}",
             red("✗"),
             dim(&elapsed(output.took))
-        );
+        ));
         output.dump();
         if stdout.contains("duplicate lang item")
             || stderr.contains("duplicate lang item")
             || stderr.contains("build-std")
         {
-            eprintln!(
-                "hint: a parent .cargo/config.toml likely sets `[unstable] build-std`; run `cargo gentzen doctor`"
+            progress::say_err(
+                "hint: a parent .cargo/config.toml likely sets `[unstable] build-std`; run `cargo gentzen doctor`\n",
             );
         }
-        return false;
     }
-    true
+    let verdicts = results.into_iter().map(|(name, tactic, status, detail, took)| {
+        (format!("{package}/{name}"), tactic, status, detail, took)
+    });
+    (ok, verdicts.collect())
 }
 
 /// Kani's proof replaces `cargo test`'s sample of the same theorem, and nothing else.
@@ -151,7 +185,15 @@ fn merge_kani(
     status: &str,
     tactic: &str,
     detail: &str,
+    took: Option<Duration>,
 ) {
+    // Kani's row shows Kani's time, not the time of a `cargo test` row it replaces.
+    let merge_timed = |report: &mut BTreeMap<String, Entry>, detail: &str| {
+        merge(report, name, status, tactic, detail);
+        if let Some(entry) = report.get_mut(name) {
+            entry.took = took;
+        }
+    };
     // An `Inductive`'s theorems are rows `name: theorem`; one induction proof covers all of them.
     let theorem = format!("{name}: ");
     let induction = tactic == "induction";
@@ -160,7 +202,7 @@ fn merge_kani(
         .filter(|(row, _)| *row == name || (induction && row.starts_with(&theorem)))
         .peekable();
     if rows.peek().is_none() {
-        return merge(report, name, status, tactic, detail);
+        return merge_timed(report, detail);
     }
     if status != "proved" {
         // Under `uses`, a failure may be a contract too weak for the proof, not a real bug.
@@ -171,7 +213,7 @@ fn merge_kani(
             ),
             None => detail.to_owned(),
         };
-        return merge(report, name, status, tactic, &detail);
+        return merge_timed(report, &detail);
     }
     for (_, existing) in rows {
         if !existing.ambiguous && existing.status == "sampled" {
@@ -180,8 +222,8 @@ fn merge_kani(
                 "" => detail.to_owned(),
                 uses => format!("{detail}, and the contracts of {uses} (see their own rows)"),
             };
-            (existing.status, existing.tactic, existing.detail) =
-                (status.to_owned(), tactic.to_owned(), detail);
+            (existing.status, existing.tactic, existing.detail, existing.took) =
+                (status.to_owned(), tactic.to_owned(), detail, took);
         }
     }
 }
@@ -214,8 +256,8 @@ fn induction_failure(failed: &[&str]) -> (&'static str, String) {
     )
 }
 
-/// Reads Kani's per-harness results as `(harness, tactic, status, detail)`.
-fn parse_kani(text: &str) -> Vec<(String, String, &'static str, String)> {
+/// Reads Kani's per-harness results as `(harness, tactic, status, detail, verification time)`.
+fn parse_kani(text: &str) -> Vec<KaniVerdict> {
     let mut results = Vec::new();
     let (mut harness, mut status, mut vacuous, mut covered) = (None, "", false, false);
     // Failed checks, e.g. "theorem 2 is not inductive"; they explain an induction failure.
@@ -252,7 +294,7 @@ fn parse_kani(text: &str) -> Vec<(String, String, &'static str, String)> {
             if induction && !result.starts_with("SUCCESSFUL") && real_failure {
                 let (status, detail) = induction_failure(&failed);
                 let (_, shown) = marked.expect("an induction harness is a theorem");
-                results.push((shown, "induction".to_owned(), status, detail));
+                results.push((shown, "induction".to_owned(), status, detail, None));
                 continue;
             }
             let verdict = match (result.starts_with("SUCCESSFUL"), vacuous, real_failure) {
@@ -284,7 +326,17 @@ fn parse_kani(text: &str) -> Vec<(String, String, &'static str, String)> {
                 ("refuted", Some(check)) => format!("{check}: {}", verdict.1),
                 _ => verdict.1.to_owned(),
             };
-            results.push((shown, tactic.to_owned(), verdict.0, detail));
+            results.push((shown, tactic.to_owned(), verdict.0, detail, None));
+        } else if let Some(secs) = line
+            .strip_prefix("Verification Time: ")
+            .and_then(|rest| rest.strip_suffix('s'))
+        {
+            // Kani prints it after the harness's VERIFICATION line; the first one is that
+            // harness's.
+            let took = secs.parse().ok().and_then(|secs| Duration::try_from_secs_f64(secs).ok());
+            if let Some(last) = results.last_mut().filter(|last| last.4.is_none()) {
+                last.4 = took;
+            }
         } else if line.starts_with("CBMC timed out")
             || line.starts_with("CBMC appears to have run out of memory")
         {
@@ -304,7 +356,7 @@ fn parse_kani(text: &str) -> Vec<(String, String, &'static str, String)> {
 }
 
 /// The first line of `cargo kani --version`, or `None` if Kani is not installed.
-fn kani_version() -> Option<String> {
+pub(crate) fn kani_version() -> Option<String> {
     let out = Command::new("cargo")
         .args(["kani", "--version"])
         .output()
@@ -361,6 +413,7 @@ mod tests {
         let out = "Checking harness __gentzen_theorem_bv_decide__proved_one...\n\
                    \t - Status: SATISFIED\n\t - Description: \"assume admits at least one input\"\n\
                    VERIFICATION:- SUCCESSFUL\n\
+                   Verification Time: 0.25s\n\
                    Checking harness vacuous_one...\n\
                    \t - Status: UNREACHABLE\n\t - Description: \"assume admits at least one input\"\n\
                    VERIFICATION:- SUCCESSFUL\n\
@@ -394,7 +447,7 @@ mod tests {
         let results = parse_kani(out);
         let statuses: Vec<_> = results
             .iter()
-            .map(|(name, tactic, status, _)| (name.as_str(), tactic.as_str(), *status))
+            .map(|(name, tactic, status, ..)| (name.as_str(), tactic.as_str(), *status))
             .collect();
         let expected = [
             ("proved_one", "bv_decide", "proved"),
@@ -419,6 +472,9 @@ mod tests {
         assert!(results[6].3.contains("strengthen"));
         assert!(results[7].3.starts_with("theorem 2 fails at init"));
         assert!(results[10].3.contains("timed out"));
+        // Each time belongs to the harness verified just before it.
+        assert_eq!(results[0].4, Some(Duration::from_millis(250)));
+        assert_eq!(results[1].4, None);
     }
 
     #[test]
@@ -431,10 +487,14 @@ mod tests {
         merge(&mut report, "inductive: a", "sampled", "", "");
         merge(&mut report, "inductive: b", "sampled", "", "");
         for name in ["sampled", "twice", "refuted"] {
-            merge_kani(&mut report, name, "proved", "bv_decide", "kani");
+            merge_kani(&mut report, name, "proved", "bv_decide", "kani", None);
         }
         // One induction proof covers every theorem of its `Inductive`.
-        merge_kani(&mut report, "inductive", "proved", "induction", "kani");
+        let took = Some(Duration::from_secs(3));
+        merge_kani(&mut report, "inductive", "proved", "induction", "kani", took);
+        // Each of its rows shows the proof's time.
+        assert_eq!(report["inductive: a"].took, took);
+        assert_eq!(report["inductive: b"].took, took);
         // A finite-model check never becomes a proof, whichever row arrives first.
         for (name, order) in [
             ("checked first", ["checked", "proved"]),

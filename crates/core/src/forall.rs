@@ -153,12 +153,13 @@ impl<A: Arbitrary, C: Claim<A>, G: Inputs<A>> Forall<A, C, G> {
         discharge::<A, C>("exhaust", EXHAUST_TRUSTS, || {
             let mut inputs = 0;
             for args in each {
-                let shown = format!("{args:?}");
+                // Formatted only on refutation: domains run to ~10^8 inputs (Falcon's q² pairs).
+                let kept = args.clone();
                 match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     self.claim.holds(args)
                 })) {
                     Ok(true) => inputs += 1,
-                    Ok(false) => panic!("theorem refuted at {shown}"),
+                    Ok(false) => panic!("theorem refuted at {kept:?}"),
                     Err(payload) if payload.is::<Rejected>() => {}
                     Err(payload) => std::panic::resume_unwind(payload),
                 }
