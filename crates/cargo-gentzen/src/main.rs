@@ -16,7 +16,7 @@ use kani::{doctor, merge_proofs, run_kani};
 use progress::{dim, elapsed, green, red, yellow};
 use report::{Entry, failing, merge, print_report, split_marked};
 
-const USAGE: &str = "usage: cargo gentzen [--by TACTICS] [--timeout SECS] [FILTER]
+const USAGE: &str = "usage: cargo gentzen [-v] [--by TACTICS] [--timeout SECS] [FILTER]
        cargo gentzen doctor
        cargo gentzen certs
 
@@ -26,6 +26,7 @@ const USAGE: &str = "usage: cargo gentzen [--by TACTICS] [--timeout SECS] [FILTE
   --by TACTICS     only theorems whose `by = ..` is one of these, comma-separated,
                    e.g. `--by decide,exhaust,plausible` (no solver) or `--by bv_decide,induction` (Kani proofs)
   --timeout SECS   Kani limit per proof, default 300; 0 = none. Timed out = inconclusive
+  -v, --verbose    show each theorem's doc, time and evidence, and the cert and test summaries
   FILTER           only theorems whose name contains it, e.g. `alpenglow` or `package/module::fn`
   doctor           check that Kani, which proves bv_decide and induction theorems, can run here
   certs            check every cert against the code now, proving nothing: valid, stale or broken";
@@ -68,6 +69,9 @@ fn main() -> ExitCode {
         eprintln!("--by needs a tactic, e.g. `--by decide,plausible`\n\n{USAGE}");
         return ExitCode::FAILURE;
     }
+    let before = args.len();
+    args.retain(|arg| arg != "-v" && arg != "--verbose");
+    let verbose = args.len() < before;
     if args
         .iter()
         .any(|arg| arg.starts_with('-') && arg != "-h" && arg != "--help")
@@ -144,7 +148,7 @@ fn main() -> ExitCode {
         let kani = wants_kani.then(|| {
             scope.spawn(|| run_kani(&packages, harnesses.as_ref(), timeout_secs, required))
         });
-        let tests_ok = run_tests(&packages, &tests, &mut report, &mut docs);
+        let tests_ok = run_tests(&packages, &tests, &mut report, &mut docs, verbose);
         let kani = kani.map(|run| {
             run.join()
                 .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
@@ -161,9 +165,9 @@ fn main() -> ExitCode {
         [package] => format!("{package}/"),
         _ => String::new(),
     };
-    print_report(&report, &docs, &prefix, started.elapsed());
+    print_report(&report, &docs, &prefix, started.elapsed(), verbose);
     // After the report: certs only record verdicts, and never change whether the run passed.
-    cert::write_certs(&report);
+    cert::write_certs(&report, verbose);
     let failed = report.values().any(|entry| failing(&entry.status));
     if ok && !failed {
         ExitCode::SUCCESS
@@ -274,6 +278,7 @@ fn run_tests(
     tests: &[&str],
     report: &mut BTreeMap<String, Entry>,
     docs: &mut BTreeMap<String, String>,
+    verbose: bool,
 ) -> bool {
     if tests.is_empty() {
         return true;
@@ -314,24 +319,27 @@ fn run_tests(
     };
     let ran = format!("{} theorems", tests.len());
     if output.status.success() {
-        progress::say(&format!(
-            "  {} {ran} {}",
-            green("✓"),
-            dim(&elapsed(output.took))
-        ));
+        // The report counts them anyway.
+        if verbose {
+            progress::say(&format!(
+                "  {} {ran} {}",
+                green("✓"),
+                dim(&elapsed(output.took))
+            ));
+        }
     } else {
         progress::say(&format!(
             "  {} {ran}, some failed {}",
             red("✗"),
             dim(&elapsed(output.took))
         ));
-        output.dump();
     }
     let recorded = match std::fs::read_to_string(dir.join("verdicts.tsv")) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(err) => {
             progress::say_err(&format!("cannot read recorded verdicts: {err}\n"));
+            output.dump();
             return false;
         }
     };
@@ -361,6 +369,7 @@ fn run_tests(
                 "  {} unreadable verdicts: update gentzen and cargo-gentzen together",
                 red("✗")
             ));
+            output.dump();
             return false;
         }
     }
@@ -372,6 +381,14 @@ fn run_tests(
         for (_, entry) in rows.filter(|(row, _)| **row == name || row.starts_with(&theorem)) {
             entry.uses.clone_from(&contracts);
         }
+    }
+    // The report explains refutations; the raw output a crash (a test with no result line) or
+    // an `error`, whose panic location only the output holds.
+    let explained = done == total
+        && report.values().any(|entry| failing(&entry.status))
+        && report.values().all(|entry| entry.status != "error");
+    if !output.status.success() && (verbose || !explained) {
+        output.dump();
     }
     let _ = std::fs::remove_dir_all(&dir);
     output.status.success()

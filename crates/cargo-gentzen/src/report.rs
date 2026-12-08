@@ -106,14 +106,21 @@ fn by_status(status: &str, text: &str) -> String {
     }
 }
 
-/// One heading per theorem fn (with its description from `docs`), its properties below it.
+/// One line per row; `verbose` adds a heading per theorem fn with its doc, times and every
+/// row's detail. Failing rows always show their detail.
 pub(crate) fn print_report(
     report: &BTreeMap<String, Entry>,
     docs: &BTreeMap<String, String>,
     prefix: &str,
     took: Duration,
+    verbose: bool,
 ) {
     println!("\n{}", bold("gentzen report"));
+    if !verbose {
+        // Aligned with `print_line`'s columns.
+        let header = format!("    {:<12} {:<10} {:>7}  theorem", "status", "tactic", "elapsed");
+        println!("{}", dim(&header));
+    }
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     // `.run()` rows are `<theorem fn>: <property>`; `forall` and Kani rows are the fn alone.
     let mut theorems: BTreeMap<&str, Vec<(Option<&str>, &Entry)>> = BTreeMap::new();
@@ -125,11 +132,28 @@ pub(crate) fn print_report(
     }
     let fns = theorems.len();
     for (theorem, rows) in theorems {
+        let shown = theorem.strip_prefix(prefix).unwrap_or(theorem);
+        if !verbose {
+            // Several properties share one heading instead of repeating a long fn name.
+            let grouped = rows.len() > 1;
+            if grouped {
+                println!("  {shown}");
+            }
+            for (property, entry) in rows {
+                match (grouped, property) {
+                    (true, Some(property)) => print_line("  ", property, entry),
+                    (_, Some(property)) => print_line("", &format!("{shown}: {property}"), entry),
+                    (_, None) => print_line("", shown, entry),
+                }
+                *counts.entry(&entry.status).or_default() += 1;
+            }
+            continue;
+        }
         let doc = docs
             .get(theorem)
             .map(|doc| dim(&format!(" — {doc}")))
             .unwrap_or_default();
-        println!("  {}{doc}", theorem.strip_prefix(prefix).unwrap_or(theorem));
+        println!("  {shown}{doc}");
         for (property, entry) in rows {
             print_row(property, entry);
             *counts.entry(&entry.status).or_default() += 1;
@@ -151,25 +175,49 @@ pub(crate) fn print_report(
     println!("  {summary} {}", dim(&format!("in {}", elapsed(took))));
 }
 
-fn print_row(property: Option<&str>, entry: &Entry) {
-    let symbol = match entry.status.as_str() {
+/// `✓ proved  tactic  time  name`, plus the detail only if it failed. Ambiguity always shows: it is
+/// why a passing row gets no cert.
+fn print_line(indent: &str, name: &str, entry: &Entry) {
+    let mut notes = Vec::new();
+    if failing(&entry.status) {
+        notes.push(entry.detail.as_str());
+    }
+    if entry.ambiguous {
+        notes.push("name recorded more than once, weakest verdict shown");
+    }
+    let detail = if notes.is_empty() {
+        String::new()
+    } else {
+        format!("  {}", dim(&format!("({})", notes.join("; "))))
+    };
+    println!(
+        "  {indent}{} {} {}  {name}{detail}",
+        status_cell(&entry.status),
+        bold(&format!("{:<10}", entry.tactic)),
+        time_cell(entry)
+    );
+}
+
+/// The symbol and status, padded before painting: color codes would count towards the width.
+fn status_cell(status: &str) -> String {
+    let symbol = match status {
         "proved" | "checked" => "✓",
         "sorry" => "?",
         status if failing(status) => "✗",
         _ => "~",
     };
+    by_status(status, &format!("{symbol} {status:<12}"))
+}
+
+fn print_row(property: Option<&str>, entry: &Entry) {
     let note = if entry.ambiguous {
         "; name recorded more than once, weakest verdict shown"
     } else {
         ""
     };
-    let status = by_status(&entry.status, &format!("{symbol} {:<12}", entry.status));
+    let status = status_cell(&entry.status);
     let tactic = bold(&format!("{:<10}", entry.tactic));
-    // Padded before painting: color codes would count towards the width.
-    let took = dim(&format!(
-        "{:>7}",
-        entry.took.map(row_time).unwrap_or_default()
-    ));
+    let took = time_cell(entry);
     let detail = format!("{}{note}", entry.detail);
     match property {
         Some(property) => println!(
@@ -178,6 +226,11 @@ fn print_row(property: Option<&str>, entry: &Entry) {
         ),
         None => println!("    {status} {tactic} {took}  {}", dim(&detail)),
     }
+}
+
+/// Padded before painting: color codes would count towards the width.
+fn time_cell(entry: &Entry) -> String {
+    dim(&format!("{:>7}", entry.took.map(row_time).unwrap_or_default()))
 }
 
 /// A row's time: milliseconds under a second, where most sampled theorems land.

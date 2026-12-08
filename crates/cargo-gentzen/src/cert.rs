@@ -719,7 +719,7 @@ fn certify(
 
 /// Writes a cert for every row that earns one and deletes the cert of every row that no longer
 /// does. Rows this run did not select keep theirs.
-pub(crate) fn write_certs(report: &BTreeMap<String, Entry>) {
+pub(crate) fn write_certs(report: &BTreeMap<String, Entry>, verbose: bool) {
     if report.is_empty() {
         return;
     }
@@ -746,11 +746,13 @@ pub(crate) fn write_certs(report: &BTreeMap<String, Entry>) {
     }
     let dir = binder.ws.target.join(CERT_DIR);
     let shown = dir.strip_prefix(&binder.ws.root).unwrap_or(&dir);
-    progress::say(&format!(
-        "  {} {written} certs {}",
-        green("✓"),
-        dim(&format!("in {}", shown.display()))
-    ));
+    if verbose {
+        progress::say(&format!(
+            "  {} {written} certs {}",
+            green("✓"),
+            dim(&format!("in {}", shown.display()))
+        ));
+    }
     for problem in problems {
         progress::say(&format!("  {} no cert: {problem}", yellow("~")));
     }

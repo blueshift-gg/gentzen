@@ -4,13 +4,13 @@
 
 ```text
 gentzen report
-  payments::transfer_conserves — A transfer moves value between two balances without creating or destroying any.
-    ✓ proved       bv_decide  all inputs (Kani); trusts Kani and CBMC
-  solana::svm::pinocchio_vault::only_the_owner_withdraws — Only alice's signed withdrawal takes from her vault.
-    ✓ checked      decide     bob never gains  (all 176 states of a finite model; trusts the mollusk SVM, …)
-    ✓ proved       decide     alice can withdraw  (reached in 2 steps: alice deposits(1) → alice withdraws(1))
-  payments::fee_is_monotonic — A larger amount never pays a smaller fee.
-    ~ sampled      plausible  391 runs; trusts bolero's generators
+    status       tactic     elapsed  theorem
+  ✓ proved       bv_decide    38.0s  payments::transfer_conserves
+  solana::svm::pinocchio_vault::only_the_owner_withdraws
+    ✓ checked      decide        2.1s  bob never gains
+    ✓ proved       decide        12ms  alice can withdraw
+  ~ sampled      plausible     41ms  payments::fee_is_monotonic
+  3 theorems, 4 properties: 1 checked · 2 proved · 1 sampled in 41.0s
 ```
 
 - [Install](#install)
@@ -167,7 +167,7 @@ their count depends on the input; a bound too low leaves it `inconclusive`, not 
 | **inconclusive** | Ran out of time or states, or past Kani's `unwind` bound |
 | **vacuous** / **error** | `assume` excluded every input / the theorem itself failed |
 
-Every passing row names what it **trusts** (like Lean's `#print axioms`). `.trusting(..)` is
+Every passing row names what it **trusts** (like Lean's `#print axioms`; shown with `-v`). `.trusting(..)` is
 declared by hand and not enforced.
 
 ## Certificates
@@ -231,7 +231,7 @@ which also builds Blueshift Vector from a `../vector` checkout at the rev `theor
 ## `cargo gentzen`
 
 ```text
-cargo gentzen [--by TACTICS] [--timeout SECS] [FILTER]
+cargo gentzen [-v] [--by TACTICS] [--timeout SECS] [FILTER]
 cargo gentzen doctor
 cargo gentzen certs
 ```
@@ -242,6 +242,7 @@ cargo gentzen certs
 | `--by decide,plausible` | Only these tactics (no solver) |
 | `--by bv_decide,induction` | Only Kani proofs; missing Kani is an error |
 | `--timeout SECS` | Kani limit per proof (default 300, `0` = none) |
+| `-v`, `--verbose` | Each theorem's doc, time and evidence (runs, trust, witnesses), and the test and cert counts; failures always show theirs |
 | `FILTER` | Name substring, e.g. `alpenglow` or `package/module::fn` |
 | `doctor` | Checks Kani is installed and usable |
 | `certs` | Checks every cert: valid, stale or broken |
