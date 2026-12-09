@@ -27,5 +27,5 @@ workspace = true
 
 [dev-dependencies]
 gentzen-core.workspace = true
-gentzen-decide.workspace = true
+gentzen-tactic.workspace = true
 solana-system-interface = { version = "3.2", features = ["bincode"] }

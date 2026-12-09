@@ -1,0 +1,23 @@
+[package]
+name = "gentzen-tactic"
+description = "Tactics for gentzen: decide, plausible, induction, and concurrency behind a feature"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+# Shuttle schedules threads by switching stacks, which Kani cannot build.
+concurrency = ["dep:shuttle"]
+
+[dependencies]
+gentzen-core.workspace = true
+bolero.workspace = true
+shuttle = { version = "0.9.11", optional = true }
+
+[[test]]
+name = "concurrency"
+required-features = ["concurrency"]
+
+[lints]
+workspace = true

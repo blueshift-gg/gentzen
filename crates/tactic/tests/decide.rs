@@ -1,5 +1,5 @@
 use gentzen_core::{Spec, Verdict};
-use gentzen_decide::decide;
+use gentzen_tactic::decide::decide;
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Default)]
 struct Vault {

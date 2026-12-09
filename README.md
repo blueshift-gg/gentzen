@@ -186,11 +186,11 @@ loop. Normal builds drop the invariant. Kani needs
 ### Threads
 
 A theorem with no arguments and no return value runs threads; its asserts must hold however they
-interleave. Add `gentzen-concurrency` as a dev-dependency; the code under test must use its `sync`
+interleave. Enable the `concurrency` feature of `gentzen` under `[target.'cfg(not(kani))'.dev-dependencies]` (Kani cannot build it); the code under test must use its `sync`
 and `thread` instead of std's (swap them under `cfg(test)`), so the tactic controls every switch.
 
 ```rust
-use gentzen_concurrency::{interleave, sync::{Arc, Mutex}, thread};
+use gentzen::concurrency::{interleave, sync::{Arc, Mutex}, thread};
 
 #[gentzen::theorem(by = interleave)]
 fn locked_counter_loses_nothing() {
@@ -203,7 +203,7 @@ fn locked_counter_loses_nothing() {
 }
 ```
 
-A refutation prints the failing schedule; `gentzen_concurrency::replay(body, schedule)` reruns
+A refutation prints the failing schedule; `gentzen::concurrency::replay(body, schedule)` reruns
 exactly that one. Both tactics run threads one step at a time, so weak memory orderings
 (`Relaxed`, `Acquire`) are treated as sequentially consistent.
 
@@ -331,10 +331,9 @@ A selection that matches nothing fails. Plain `#[test]`s are left to `cargo test
 |---|---|
 | `crates/gentzen` | The crate to depend on; defines `bv_decide` |
 | `crates/core` | `Spec`, theorems, verdicts, report |
-| `crates/{decide,plausible,induction}` | Tactics |
+| `crates/tactic` | Tactics: `decide`, `plausible`, `induction`; `concurrency` (`interleave`, `schedule`, `sync`/`thread`) behind a feature |
 | `crates/macros` | `#[theorem]`, `#[contract]`, `#[derive(Arbitrary)]`, `#[laws]` |
 | `crates/solana` | Accounts, SVM, rent |
-| `crates/concurrency` | `interleave`, `schedule`, and the `sync`/`thread` they control |
 | `crates/cargo-gentzen` | The CLI and certificates |
 | `theorems/` | Examples: payments, vault, Solana runtime, pinocchio vault, Blueshift Vector, Alpenglow, Falcon |
 | `scripts/build-programs.sh` | Builds `theorems/solana-programs/*` and Vector's Ed25519 program into fixtures |

@@ -1,4 +1,5 @@
-use gentzen_concurrency::{
+use gentzen_core::{ThreadTactic, Verdict};
+use gentzen_tactic::concurrency::{
     interleave, schedule,
     sync::{
         Arc, Mutex,
@@ -6,7 +7,6 @@ use gentzen_concurrency::{
     },
     thread,
 };
-use gentzen_core::{ThreadTactic, Verdict};
 
 /// Two threads each read the counter, then write it back plus one: an increment can be lost.
 fn racy_counter() {

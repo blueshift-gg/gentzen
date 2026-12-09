@@ -10,13 +10,10 @@ license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 gentzen-core = { path = "crates/core", version = "0.1.0" }
-gentzen-decide = { path = "crates/decide", version = "0.1.0" }
-gentzen-plausible = { path = "crates/plausible", version = "0.1.0" }
-gentzen-induction = { path = "crates/induction", version = "0.1.0" }
+gentzen-tactic = { path = "crates/tactic", version = "0.1.0" }
 gentzen-macros = { path = "crates/macros", version = "0.1.0" }
 gentzen = { path = "crates/gentzen", version = "0.1.0" }
 gentzen-solana = { path = "crates/solana", version = "0.1.0" }
-gentzen-concurrency = { path = "crates/concurrency", version = "0.1.0" }
 bolero = "0.13"
 bolero-generator = "0.13"
 serde = { version = "1.0.228", features = ["derive"] }

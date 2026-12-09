@@ -6,7 +6,7 @@ use crate::Verdict;
 /// A tactic for a theorem that runs threads; it panics with the failing schedule on refutation.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot check a theorem without arguments or a return value",
-    note = "such a theorem runs threads: `by = interleave` or `by = schedule` from gentzen-concurrency; a spec theorem returns its `Spec`"
+    note = "such a theorem runs threads: `by = interleave` or `by = schedule` from gentzen's `concurrency` feature; a spec theorem returns its `Spec`"
 )]
 pub trait ThreadTactic {
     fn name(&self) -> &'static str;

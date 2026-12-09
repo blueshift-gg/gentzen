@@ -1,6 +1,6 @@
 use gentzen_core::{Spec, Verdict};
-use gentzen_decide::decide;
 use gentzen_solana::{Accounts, Pubkey, Svm, wallet};
+use gentzen_tactic::decide::decide;
 use solana_system_interface::instruction::transfer;
 
 // Real system-program transfers: overdrafts fail in the runtime, so `decide` never enters them.

@@ -1,6 +1,6 @@
 //! A counter shared by threads: no increment is lost, however the threads interleave.
 
-use gentzen_concurrency::{
+use gentzen::concurrency::{
     interleave, schedule,
     sync::{
         Arc, Mutex,

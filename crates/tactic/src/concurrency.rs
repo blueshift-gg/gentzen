@@ -1,9 +1,9 @@
 //! Concurrency tactics for gentzen. A theorem with no arguments and no return value runs threads;
-//! its asserts must hold however they interleave. The code under test must use this crate's
+//! its asserts must hold however they interleave. The code under test must use this module's
 //! `sync` and `thread` instead of std's, which the tactics schedule.
 //!
 //! ```ignore
-//! use gentzen_concurrency::{interleave, sync::{Arc, Mutex}, thread};
+//! use gentzen::concurrency::{interleave, sync::{Arc, Mutex}, thread};
 //!
 //! #[gentzen::theorem(by = interleave)]                // every interleaving: checked
 //! fn no_lost_update() { .. thread::spawn(..) .. assert_eq!(..) }
@@ -11,7 +11,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
-use gentzen_core::{ThreadTactic, Verdict, __private::panic_message};
+use gentzen_core::{__private::panic_message, ThreadTactic, Verdict};
 use shuttle::{
     Config, Runner,
     scheduler::{DfsScheduler, PctScheduler, Scheduler},

@@ -31,7 +31,7 @@ const CONTRACT_PROOF: &str =
 
 const INDUCTION_PROOF: &str = "every reachable state, by induction (Kani); trusts Kani, CBMC and the `Arbitrary` of state and action";
 
-/// Must match gentzen-induction's assertions; any other failed check is a panic.
+/// Must match gentzen-tactic's induction assertions; any other failed check is a panic.
 const NO_THEOREM: &str = "states no theorem";
 
 const AT_INIT: &str = "fails at init";

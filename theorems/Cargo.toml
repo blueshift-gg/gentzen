@@ -26,7 +26,7 @@ rand_chacha = "0.3"
 [target.'cfg(not(kani))'.dev-dependencies]
 gentzen-solana.workspace = true
 # Schedules threads by switching stacks, which Kani cannot build.
-gentzen-concurrency.workspace = true
+gentzen = { workspace = true, features = ["concurrency"] }
 # Instruction tags only; its `.so` is in tests/fixtures.
 pinocchio-vault = { path = "solana-programs/pinocchio-vault", features = [
     "no-entrypoint",

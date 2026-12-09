@@ -1,5 +1,5 @@
 use gentzen_core::{Spec, Verdict};
-use gentzen_plausible::plausible;
+use gentzen_tactic::plausible::plausible;
 
 // Random walks over any `u8` amount: a bound that holds, one that breaks, and a witness.
 #[test]

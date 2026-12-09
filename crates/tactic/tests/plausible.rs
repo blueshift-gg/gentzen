@@ -1,5 +1,5 @@
 use gentzen_core::{__private::produce, FnTactic};
-use gentzen_plausible::plausible;
+use gentzen_tactic::plausible::plausible;
 
 fn transfer(from: u64, to: u64, amt: u64) -> Option<(u64, u64)> {
     let from = from.checked_sub(amt)?;

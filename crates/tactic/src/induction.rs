@@ -161,10 +161,10 @@ impl<S: State> Tactic<S> for Sampled {
     }
 
     fn trusts(&self) -> &'static str {
-        Tactic::<S>::trusts(&gentzen_plausible::plausible())
+        Tactic::<S>::trusts(&crate::plausible::plausible())
     }
 
     fn check(&self, spec: &Spec<S>, theorem: &Theorem<S>) -> Verdict<S> {
-        Tactic::check(&gentzen_plausible::plausible(), spec, theorem)
+        Tactic::check(&crate::plausible::plausible(), spec, theorem)
     }
 }

@@ -1294,18 +1294,8 @@ name = "gentzen"
 version = "0.1.0"
 dependencies = [
  "gentzen-core",
- "gentzen-decide",
- "gentzen-induction",
  "gentzen-macros",
- "gentzen-plausible",
-]
-
-[[package]]
-name = "gentzen-concurrency"
-version = "0.1.0"
-dependencies = [
- "gentzen-core",
- "shuttle",
+ "gentzen-tactic",
 ]
 
 [[package]]
@@ -1314,21 +1304,6 @@ version = "0.1.0"
 dependencies = [
  "bolero-generator",
  "serde",
-]
-
-[[package]]
-name = "gentzen-decide"
-version = "0.1.0"
-dependencies = [
- "gentzen-core",
-]
-
-[[package]]
-name = "gentzen-induction"
-version = "0.1.0"
-dependencies = [
- "gentzen-core",
- "gentzen-plausible",
 ]
 
 [[package]]
@@ -1342,19 +1317,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "gentzen-plausible"
-version = "0.1.0"
-dependencies = [
- "bolero",
- "gentzen-core",
-]
-
-[[package]]
 name = "gentzen-solana"
 version = "0.1.0"
 dependencies = [
  "gentzen-core",
- "gentzen-decide",
+ "gentzen-tactic",
  "mollusk-svm",
  "solana-account",
  "solana-bpf-loader-program",
@@ -1368,6 +1335,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "gentzen-tactic"
+version = "0.1.0"
+dependencies = [
+ "bolero",
+ "gentzen-core",
+ "shuttle",
+]
+
+[[package]]
 name = "gentzen-theorems"
 version = "0.1.0"
 dependencies = [
@@ -1377,7 +1353,6 @@ dependencies = [
  "fn-dsa-sign",
  "fn-dsa-vrfy",
  "gentzen",
- "gentzen-concurrency",
  "gentzen-macros",
  "gentzen-solana",
  "pinocchio-vault",
