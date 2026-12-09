@@ -329,9 +329,9 @@ A selection that matches nothing fails. Plain `#[test]`s are left to `cargo test
 
 | Path | Contents |
 |---|---|
-| `crates/gentzen` | The crate to depend on; defines `bv_decide` |
+| `crates/gentzen` | The crate to depend on; re-exports the tactics |
 | `crates/core` | `Spec`, theorems, verdicts, report |
-| `crates/tactic` | Tactics: `decide`, `plausible`, `induction`; `concurrency` (`interleave`, `schedule`, `sync`/`thread`) behind a feature |
+| `crates/tactic` | Tactics: `decide`, `bv_decide`, `contract`, `plausible`, `induction`; `concurrency` (`interleave`, `schedule`, `sync`/`thread`) behind a feature |
 | `crates/macros` | `#[theorem]`, `#[contract]`, `#[derive(Arbitrary)]`, `#[laws]` |
 | `crates/solana` | Accounts, SVM, rent |
 | `crates/cargo-gentzen` | The CLI and certificates |
