@@ -364,3 +364,12 @@ gentzen borrows Lean 4's vocabulary, not its kernel: tactics are trusted, and ea
 - **`checked` is only as wide as its arguments.** Pair `decide` with `plausible` + `action_any`.
 - **Trust base is hand-declared**, and committed `.so` files are tested as built.
 - **Kani can be slow** on wide mul/div; `--timeout` makes it `inconclusive`.
+
+## License
+
+Dual-licensed under either of:
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE) or http://www.apache.org/licenses/LICENSE-2.0)
+- MIT license ([LICENSE-MIT](LICENSE-MIT) or http://opensource.org/licenses/MIT)
+
+at your option.
